@@ -1,120 +1,631 @@
-const fileInput = document.getElementById('file-input');
-const viewer = document.getElementById('viewer');
-const pageSelect = document.getElementById('page-select'); // 🌟 드롭다운 요소
+'use strict';
+const $=id=>document.getElementById(id);
+const viewer=$('viewer'), dock=$('dock'), gallery=$('pages'), grid=$('tiles'), scroller=$('tiles-scroll');
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
 
-let memoryObserver; // 메모리 절약용 감지기
-let pageObserver;   // 현재 페이지 번호 갱신용 감지기
-let createdUrls = []; 
-
-fileInput.addEventListener('change', (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-
-    createdUrls.forEach(url => URL.revokeObjectURL(url));
-    createdUrls = [];
-
-    files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-
-    viewer.innerHTML = ''; 
-    pageSelect.innerHTML = ''; // 🌟 기존 드롭다운 목록 초기화
-    
-    if (memoryObserver) memoryObserver.disconnect();
-    if (pageObserver) pageObserver.disconnect();
-
-    // 1. 메모리 관리용 (미리 로딩)
-    memoryObserver = new IntersectionObserver(handleMemory, {
-        root: null,
-        rootMargin: '300% 0px', 
-        threshold: 0
-    });
-
-    // 2. 🌟 현재 페이지 표시용 (화면 중앙에 올 때 감지)
-    pageObserver = new IntersectionObserver(handlePageUpdate, {
-        root: null,
-        // 화면의 중간 부분에 닿았을 때만 감지하도록 설정
-        rootMargin: '-40% 0px -40% 0px', 
-        threshold: 0
-    });
-
-    const fragment = document.createDocumentFragment();
-    
-    files.forEach((file, index) => {
-        // --- 뷰어에 이미지 뼈대 추가 ---
-        const container = document.createElement('div');
-        container.className = 'image-container';
-        container.dataset.index = index; // 인덱스 저장
-        
-        const url = URL.createObjectURL(file);
-        createdUrls.push(url); 
-        container._url = url;  
-        
-        fragment.appendChild(container);
-        memoryObserver.observe(container);
-        pageObserver.observe(container); // 페이지 감지기에 추가
-
-        // --- 🌟 드롭다운에 페이지 번호 옵션 추가 ---
-        const option = document.createElement('option');
-        option.value = index; 
-        option.text = index + 1; // 화면엔 1부터 보이게 함
-        pageSelect.appendChild(option);
-    });
-
-    viewer.appendChild(fragment);
-    
-    // 파일이 로드되면 드롭다운 활성화
-    pageSelect.disabled = false;
+function load(key,fallback){
+  try{return JSON.parse(localStorage.getItem('viewer2:'+key))??fallback}catch{return fallback}
+}
+function save(key,value){
+  try{localStorage.setItem('viewer2:'+key,JSON.stringify(value));return true}catch{return false}
+}
+const opts={finish:'glass',gap:'0',bar:'fixed',remember:true,cache:false,...load('prefs',{})};
+let book=null, opening=false, toastTimer, autoTimer, redraw=0, saving=0, remeasure=0;
+function tell(msg,ms=2350){
+  clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false;
+  toastTimer=setTimeout(()=>$('toast').hidden=true,ms);
+}
+function alertText(message){
+  $('notice-text').textContent=message;
+  if(!$('notice').open)$('notice').showModal();
+}
+function showDock(on){
+  clearTimeout(autoTimer);
+  dock.classList.toggle('off',!on);
+  dock.inert=!on;
+  if(on && opts.bar==='auto' && book && !document.querySelector('dialog[open]'))
+    autoTimer=setTimeout(()=>showDock(false),3000);
+}
+function dialog(el){
+  clearTimeout(autoTimer);$('toast').hidden=true;
+  el.showModal();
+}
+document.querySelectorAll('dialog').forEach(el=>{
+  el.querySelector('[data-dismiss]').onclick=()=>el.close();
+  el.addEventListener('click',ev=>{
+    if(ev.target!==el)return;
+    const b=el.getBoundingClientRect();
+    if(ev.clientX<b.left||ev.clientX>b.right||ev.clientY<b.top||ev.clientY>b.bottom)el.close();
+  });
+  el.addEventListener('close',()=>{
+    if(el===gallery)closeGrid();
+    if(book){if(opts.bar==='fixed'||!dock.classList.contains('off'))showDock(true);schedule()}
+  });
 });
-
-// 메모리 관리 (로딩 & 삭제)
-function handleMemory(entries) {
-    entries.forEach(entry => {
-        const container = entry.target;
-
-        if (entry.isIntersecting) {
-            if (!container.querySelector('img')) {
-                const img = document.createElement('img');
-                img.src = container._url; 
-                
-                img.onload = () => {
-                    container.style.height = `${img.getBoundingClientRect().height}px`;
-                };
-
-                container.appendChild(img);
-            }
-        } else {
-            const img = container.querySelector('img');
-            if (img) {
-                img.src = ''; 
-                img.remove(); 
-            }
-        }
-    });
+// Optional local-only cache. No source image is written here.
+let storage;
+function db(){
+  if(!storage)storage=new Promise((ok,fail)=>{
+    const req=indexedDB.open('viewer2-preview',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('data');
+    req.onsuccess=()=>{req.result.onversionchange=()=>{req.result.close();storage=null};ok(req.result)};
+    req.onerror=()=>fail(req.error);
+    req.onblocked=()=>fail(Error('blocked'));
+  });
+  return storage;
 }
-
-// 🌟 스크롤 시 현재 페이지 번호 자동 변경
-function handlePageUpdate(entries) {
-    entries.forEach(entry => {
-        // 이미지가 화면 중앙을 차지하면 드롭다운 숫자를 해당 이미지 번호로 바꿈
-        if (entry.isIntersecting) {
-            const index = entry.target.dataset.index;
-            pageSelect.value = index;
-        }
-    });
+async function access(type,key,value){
+  const database=await db();
+  return new Promise((resolve,reject)=>{
+    const tx=database.transaction('data',type==='get'?'readonly':'readwrite'), os=tx.objectStore('data');
+    let req;
+    if(type==='get')req=os.get(key);
+    if(type==='put')req=os.put(value,key);
+    if(type==='clear')req=os.clear();
+    if(type==='delete')req=os.delete(key);
+    tx.oncomplete=()=>resolve(req?.result);
+    tx.onabort=tx.onerror=()=>reject(tx.error);
+  });
 }
-
-// 🌟 드롭다운에서 번호를 선택했을 때 해당 위치로 이동
-pageSelect.addEventListener('change', (e) => {
-    const targetIndex = e.target.value;
-    const targetContainer = viewer.children[targetIndex];
-
-    if (targetContainer) {
-        const uiHeight = document.getElementById('ui-container').offsetHeight;
-        const rect = targetContainer.getBoundingClientRect();
-        
-        // 이동
-        window.scrollTo({
-            top: window.scrollY + rect.top - uiHeight,
-            behavior: 'auto' 
-        });
+let cacheEpoch=0;
+function cacheFail(){
+  if(!opts.cache)return;
+  opts.cache=false;save('prefs',opts);reflect();
+  const msg='미리보기를 저장할 수 없어 이번에는 메모리만 사용해요.';
+  if($('prefs').open)$('cache-result').textContent=msg;else tell(msg);
+}
+function rememberBook(b){
+  if(!opts.cache || b.sample)return;
+  const ids=[b.key,...load('books',[]).filter(id=>id!==b.key)];
+  for(const id of ids.slice(5))
+    access('delete',IDBKeyRange.bound(id+':',id+':\uffff')).catch(cacheFail);
+  save('books',ids.slice(0,5));
+}
+function writeSizes(b){
+  if(!opts.cache||b.sample)return;
+  const data=b.pages.map(p=>p.w?[p.w,p.h]:null);
+  access('put',b.key+':sizes',data).catch(cacheFail);
+}
+function keepThumb(b,i,blob,write=true){
+  if(book!==b || !blob)return;
+  b.thumbs.delete(i);b.thumbs.set(i,blob);
+  if(b.thumbs.size>72)b.thumbs.delete(b.thumbs.keys().next().value);
+  if(write && opts.cache && !b.sample && blob.size<120000)
+    access('put',b.key+':'+i,blob).catch(cacheFail);
+}
+async function getThumb(b,i){
+  if(b.thumbs.has(i))return b.thumbs.get(i);
+  if(!opts.cache||b.sample)return null;
+  const epoch=cacheEpoch;
+  const blob=await access('get',b.key+':'+i).catch(cacheFail);
+  if(blob instanceof Blob && epoch===cacheEpoch && opts.cache){
+    keepThumb(b,i,blob,false);return blob;
+  }
+  return null;
+}
+function rememberPosition(b){
+  if(!opts.remember||!b||book!==b||b.sample)return;
+  const position=b.layout.point(scrollY);
+  const record=load('progress',[]);
+  const success=save('progress',[{key:b.key,...position},...record.filter(x=>x.key!==b.key)].slice(0,150));
+  if(!success && !b.storageError){tell('브라우저에서 읽던 위치를 저장하지 못했어요.');b.storageError=true}
+}
+function reflect(){
+  document.body.dataset.finish=opts.finish;
+  document.querySelectorAll('[data-set]').forEach(el=>el.setAttribute('aria-pressed',opts[el.dataset.set]===el.dataset.value));
+  $('remember').checked=opts.remember;$('cache').checked=opts.cache;
+  $('bar-hint').textContent={
+    fixed:'화면 아래에 메뉴를 계속 표시해요.',
+    tap:'본문을 한 번 탭하면 메뉴가 나타나거나 사라져요.',
+    auto:'스크롤하거나 3초가 지나면 숨겨요. 탭하면 다시 보여요.'
+  }[opts.bar];
+}
+for(const id of ['home-settings','settings'])$(id).onclick=()=>{
+  $('cache-result').textContent='';reflect();dialog($('prefs'));
+};
+document.querySelectorAll('[data-set]').forEach(el=>el.onclick=()=>{
+  opts[el.dataset.set]=el.dataset.value;save('prefs',opts);reflect();
+  if(book && el.dataset.set==='gap')relayout(book);
+});
+$('remember').onchange=e=>{
+  opts.remember=e.target.checked;save('prefs',opts);
+  if(!opts.remember)save('progress',[]);
+  else rememberPosition(book);
+};
+$('cache').onchange=async e=>{
+  opts.cache=e.target.checked;save('prefs',opts);cacheEpoch++;
+  $('cache-result').textContent=opts.cache?'최근 다섯 작품의 미리보기를 보관해요.':'기존 저장본은 ‘저장한 미리보기 지우기’로 지울 수 있어요.';
+  if(opts.cache){
+    try{await db()}catch{return cacheFail()}
+    if(book && !book.sample){
+      rememberBook(book);writeSizes(book);
+      for(const [i,blob] of book.thumbs) access('put',book.key+':'+i,blob).catch(cacheFail);
     }
+  }
+};
+$('clear').onclick=async()=>{
+  opts.cache=false;save('prefs',opts);reflect();cacheEpoch++;
+  try{await access('clear');save('books',[]);$('cache-result').textContent='미리보기를 삭제하고 저장을 껐어요.'}
+  catch{$('cache-result').textContent='브라우저 저장소에 접근할 수 없어요.'}
+};
+reflect();
+function create(tag,cls){
+  const e=document.createElement(tag);e.className=cls;return e;
+}
+function sized(p,d){
+  if(!d||d[0]<=0||d[1]<=0||!Number.isFinite(d[1]/d[0]))return false;
+  if(d[0]===p.w&&d[1]===p.h)return false;
+  p.w=d[0];p.h=d[1];return true;
+}
+function changed(b){
+  if(b!==book||remeasure)return;
+  remeasure=requestAnimationFrame(()=>{remeasure=0;if(book===b)relayout(b)});
+}
+function geometry(b){
+  viewer.style.height=b.layout.end+'px';
+  const last=b.pages.length-1;
+  $('tail').style.height=Math.max(0,innerHeight-b.layout.height(last))+'px';
+  for(const [i,slot] of b.slots)place(b,i,slot.el);
+}
+function place(b,i,element){
+  element.style.top=b.layout.y[i]+'px';element.style.height=b.layout.height(i)+'px';
+}
+function relayout(b){
+  if(b!==book)return;
+  const l=b.layout,anchor=l.point(scrollY), before=scrollY;
+  l.reflow(viewer.clientWidth||l.width,Number(opts.gap));geometry(b);
+  const y=l.top(anchor);
+  if(Math.abs(y-before)>.75)scrollTo(0,y);
+  schedule();
+}
+function goTo(i,f=0){
+  const b=book;if(!b)return;
+  i=Math.min(b.pages.length-1,Math.max(0,i));
+  b.dir=i>=b.current?1:-1;
+  scrollTo(0,b.layout.top({i,f}));
+  paint();showDock(true);
+}
+function schedule(){
+  if(redraw)return;
+  redraw=requestAnimationFrame(()=>{redraw=0;paint()});
+}
+function release(s){
+  s.dead=true;
+  if(s.cancel)s.cancel();
+  if(s.canvas){s.canvas.width=s.canvas.height=1;s.canvas=null}
+  if(s.url)URL.revokeObjectURL(s.url);
+  if(s.preview)URL.revokeObjectURL(s.preview);
+  s.el.remove();
+  s.el.querySelectorAll('img').forEach(img=>img.removeAttribute('src'));
+  s.el.replaceChildren();
+}
+function paint(){
+  const b=book;if(!b)return;
+  const y=Math.max(0,scrollY),h=innerHeight;
+  if(y!==b.lastY)b.dir=y>b.lastY?1:-1;
+  b.lastY=y;
+  const l=b.layout, order=l.visible(y,h,b.dir);
+  const current=l.index(y+1);
+  if(b.current!==current){
+    b.current=current;$('number').textContent=current+1;
+    $('previous').disabled=current===0;$('next-page').disabled=current===b.pages.length-1;
+  }
+  const keep=new Set(order);
+  for(const [i,s] of b.slots){
+    if(!keep.has(i)){release(s);b.slots.delete(i)}
+  }
+  for(const i of order){
+    if(b.slots.has(i))continue;
+    const el=create('section','sheet'),label=create('span','state');
+    el.setAttribute('aria-label',(i+1)+'쪽');label.textContent=(i+1)+'쪽';el.append(label);
+    const s={el,i,state:'waiting'};b.slots.set(i,s);
+    place(b,i,el);viewer.append(el);
+    preview(b,s);
+  }
+  b.order=order;drain(b);
+  clearTimeout(saving);saving=setTimeout(()=>rememberPosition(b),400);
+}
+async function preview(b,s){
+  const blob=await getThumb(b,s.i);
+  if(!blob||s.dead||s.state==='ready'||s.state==='error')return;
+  const img=create('img','low');img.alt='';
+  s.preview=URL.createObjectURL(blob);img.src=s.preview;s.el.prepend(img);
+}
+function drain(b){
+  if(!b || book!==b || document.hidden)return;
+  for(const i of b.order){
+    const s=b.slots.get(i);
+    if(!s || s.state!=='waiting')continue;
+    if(b.active>=2 || (b.active && (b.layout.pixels(i)>10000000 || b.heavy)))return;
+    s.state='running';b.active++;
+    const heavy=b.layout.pixels(i)>10000000;
+    if(heavy)b.heavy=true;
+    loadPage(b,s).finally(()=>{b.active--;if(heavy)b.heavy=false;if(b===book)drain(b)});
+  }
+}
+// A slow file provider must not keep both image slots busy indefinitely.
+async function getPageBlob(page){
+  let timer;
+  try{
+    return await Promise.race([page.read(), new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('read timeout')),30000);
+    })]);
+  }finally{clearTimeout(timer)}
+}
+async function inspectBlob(b,p,blob){
+  if(!p.w){
+    const d=ReaderFiles.dimensions(await blob.slice(0,65536).arrayBuffer());
+    if(!p.loaded && sized(p,d))changed(b);
+  }
+}
+// Extremely large pages can exhaust a phone even if only one is visible.
+// Limit their display bitmap where supported, keeping the original untouched.
+async function mobileBitmap(b,p,blob,s){
+  if(!p.w || !p.h || p.w*p.h<=14000000 || typeof createImageBitmap!=='function')return null;
+  const scale=Math.min(1,Math.sqrt(10000000/(p.w*p.h)),16380/Math.max(p.w,p.h));
+  const w=Math.max(1,Math.round(p.w*scale)),h=Math.max(1,Math.round(p.h*scale));
+  let bitmap;
+  try{
+    bitmap=await createImageBitmap(blob,{resizeWidth:w,resizeHeight:h,resizeQuality:'high'});
+    if(s.dead||book!==b)return null;
+    const canvas=document.createElement('canvas');
+    canvas.width=w;canvas.height=h;canvas.setAttribute('role','img');
+    const swap=bitmap.width===w && bitmap.height===h && canvas.getContext('bitmaprenderer');
+    if(swap)swap.transferFromImageBitmap(bitmap);
+    else canvas.getContext('2d').drawImage(bitmap,0,0,w,h);
+    return canvas;
+  }catch{return null}finally{bitmap?.close()}
+}
+function imageLoad(blob,target){
+  return new Promise((resolve,reject)=>{
+    if(target.dead)return reject(Error('closed'));
+    const img=new Image();img.decoding='async';img.alt='';
+    const url=URL.createObjectURL(blob);
+    const timeout=setTimeout(()=>end(false),20000);
+    function end(ok){
+      target.cancel=null;img.onload=img.onerror=null;clearTimeout(timeout);
+      if(ok)resolve({img,url});
+      else{img.removeAttribute('src');URL.revokeObjectURL(url);reject(Error('load'))}
+    }
+    target.cancel=()=>end(false);
+    img.onload=()=>end(img.naturalWidth>0);
+    img.onerror=()=>end(false);
+    img.src=url;
+  });
+}
+// Keep only small, compressed previews, never a full-size canvas for every page.
+function shrink(image,w,h){
+  const canvas=document.createElement('canvas');
+  const scale=Math.min(1,216/w,640/h);
+  canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+  const ctx=canvas.getContext('2d',{alpha:false});
+  if(!ctx)return Promise.resolve(null);
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  return new Promise(resolve=>canvas.toBlob(blob=>{
+    canvas.width=canvas.height=1;resolve(blob);
+  },'image/jpeg',.73));
+}
+async function loadPage(b,s){
+  const i=s.i,p=b.pages[i];
+  for(let attempt=0;attempt<3;attempt++){
+    if(s.dead||book!==b)return;
+    try{
+      const blob=await getPageBlob(p);
+      if(s.dead)return;
+      await inspectBlob(b,p,blob);
+      if(s.dead)return;
+      const canvas=await mobileBitmap(b,p,blob,s);
+      if(s.dead)return;
+      if(canvas){
+        p.loaded=true;s.state='ready';s.canvas=canvas;
+        canvas.setAttribute('aria-label',(i+1)+'쪽');s.el.replaceChildren(canvas);
+        if(s.preview){URL.revokeObjectURL(s.preview);s.preview=null}
+        if(!b.thumbs.has(i))shrink(canvas,canvas.width,canvas.height).then(t=>keepThumb(b,i,t)).catch(()=>{});
+        return;
+      }
+      const {img,url}=await imageLoad(blob,s);
+      if(s.dead){URL.revokeObjectURL(url);return}
+      const w=img.naturalWidth,h=img.naturalHeight;
+      p.loaded=true;
+      if(sized(p,[w,h]))changed(b);
+      img.alt=(i+1)+'쪽';
+      s.state='ready';s.url=url;
+      s.el.replaceChildren(img);
+      if(s.preview){URL.revokeObjectURL(s.preview);s.preview=null}
+      if(!b.thumbs.has(i) && w*h<16000000){
+        setTimeout(()=>{
+          if(!s.dead && !document.hidden && book===b)
+            shrink(img,w,h).then(t=>keepThumb(b,i,t)).catch(()=>{});
+        },140);
+      }
+      return;
+    }catch{
+      if(s.dead)return;
+      if(attempt<2)await pause(240*(attempt+1));
+    }
+  }
+  if(s.dead)return;
+  s.state='error';
+  const btn=create('button','state');
+  btn.textContent=(i+1)+'쪽 다시 불러오기';
+  btn.onclick=e=>{e.stopPropagation();retry(b,s)};
+  s.el.replaceChildren(btn);
+}
+function retry(b,s){
+  if(s.dead)return;
+  release(s);b.slots.delete(s.i);schedule();
+}
+// Yield to visible reads. Recalculate cumulative heights in batches with a stable anchor.
+async function scan(b){
+  let n=0,dirty=false;
+  await pause(180);
+  while(b===book && n<b.pages.length){
+    if(document.hidden||gallery.open||b.active>0||performance.now()-b.lastMove<120){await pause(150);continue}
+    const p=b.pages[n++];
+    if(!p.w){
+      try{
+        const d=await ReaderFiles.measure(p);
+        if(!p.loaded && sized(p,d))dirty=true;
+      }catch{}
+    }
+    if(n%16===0){
+      if(dirty){changed(b);dirty=false}
+      await pause(32);
+    }
+  }
+  if(book===b){
+    if(dirty)changed(b);
+    writeSizes(b);
+  }
+}
+function leave(){
+  const b=book;if(!b)return;
+  rememberPosition(b);writeSizes(b);book=null;
+  clearTimeout(saving);clearTimeout(autoTimer);cancelAnimationFrame(remeasure);remeasure=0;
+  for(const s of b.slots.values())release(s);
+  b.slots.clear();b.thumbs.clear();$('file-input').value='';$('folder-input').value='';
+  viewer.replaceChildren();$('page-select').replaceChildren();$('reader').hidden=dock.hidden=true;
+  $('home').hidden=false;$('toast').hidden=true;document.documentElement.classList.remove('reading');
+  scrollTo(0,0);
+}
+async function openBook(files,sample=false){
+  if(opening||!files.length)return;
+  opening=true;
+  const delay=setTimeout(()=>$('loading').hidden=false,250);
+  try{
+    const {pages,warnings}=await ReaderFiles.collect(files);
+    if(!pages.length)throw Error(warnings.join('\n')||'열 수 있는 이미지가 없어요. 이미지나 ZIP 파일을 선택해 주세요.');
+    const key=await ReaderFiles.key(pages);
+    const pos=opts.remember && !sample && load('progress',[]).find(x=>x.key===key);
+    const b={key,pages,sample,slots:new Map(),thumbs:new Map(),order:[],current:-1,dir:1,active:0,lastMove:0,lastY:0};
+    if(opts.cache&&!sample){
+      rememberBook(b);
+      const dims=await Promise.race([access('get',key+':sizes').catch(cacheFail),pause(100)]);
+      if(dims?.length===pages.length)dims.forEach((d,i)=>sized(pages[i],d));
+    }
+    if(book)leave();
+    book=b;
+    $('home').hidden=true;$('reader').hidden=dock.hidden=false;document.documentElement.classList.add('reading');
+    $('total').textContent=pages.length;
+    b.layout=new BookLayout(pages,viewer.clientWidth,Number(opts.gap));
+    geometry(b);
+    goTo(pos?.i||0,pos?.f||0);
+    if(warnings.length)alertText(warnings.join('\n'));
+    else if(pos && (pos.i>0||pos.f>.05))tell((pos.i+1)+'쪽부터 이어서 읽어요.');
+    else if(opts.bar!=='fixed')tell('본문을 탭하면 메뉴가 보여요.');
+    scan(b);
+  }catch(e){alertText(e.message||'파일을 열지 못했어요.')}
+  finally{clearTimeout(delay);$('loading').hidden=true;opening=false}
+}
+
+// A separate, virtualized grid. Visiting a thumbnail never changes the reader until tapped.
+let tiles=new Map(),tileBusy=0,gridOrder=[],gridFrame=0;
+function closeGrid(){
+  cancelAnimationFrame(gridFrame);gridFrame=0;
+  for(const t of tiles.values())release(t);
+  tiles.clear();gridOrder=[];grid.replaceChildren();
+}
+function gridMetrics(){
+  const width=grid.clientWidth,cols=width>535?4:3,gap=10;
+  const w=(width-gap*(cols-1))/cols;
+  return {cols,gap,w,h:Math.round(w*1.46)};
+}
+function renderGrid(focus=false){
+  if(!book||!gallery.open)return;
+  const b=book;
+  // A non-overlay scrollbar can change the column width on the first open.
+  // Set an initial height first, then measure the real, scrollable grid once.
+  if(focus){
+    const m=gridMetrics();
+    grid.style.height=Math.ceil(b.pages.length/m.cols)*(m.h+m.gap)+'px';
+  }
+  const {cols,gap,w,h}=gridMetrics(),dy=h+gap;
+  const height=scroller.clientHeight;
+  grid.style.height=Math.ceil(b.pages.length/cols)*dy+'px';
+  if(focus)scroller.scrollTop=Math.max(0,Math.floor(b.current/cols)*dy-height*.36);
+  const row=Math.floor(scroller.scrollTop/dy);
+  const first=Math.max(0,(row-2)*cols);
+  const end=Math.min(b.pages.length,(row+Math.ceil(height/dy)+3)*cols);
+  for(const [i,s] of tiles){
+    if(i<first||i>=end){release(s);tiles.delete(i)}
+  }
+  gridOrder=[];
+  for(let i=first;i<end;i++){
+    let s=tiles.get(i);
+    if(!s){
+      const el=create('button','tile'),num=create('b','');
+      el.setAttribute('aria-label',(i+1)+'쪽으로 이동');
+      el.setAttribute('aria-current',i===b.current);
+      num.textContent=i+1;el.append(num);grid.append(el);
+      el.onclick=()=>{gallery.close();goTo(i)};
+      s={el,i,state:'waiting'};tiles.set(i,s);
+    }
+    Object.assign(s.el.style,{top:Math.floor(i/cols)*dy+'px',left:i%cols*(w+gap)+'px',width:w+'px',height:h+'px'});
+    gridOrder.push(i);
+  }
+  const center=(scroller.scrollTop+height/2)/dy;
+  gridOrder.sort((i,j)=>(i===b.current?-1:Math.abs(Math.floor(i/cols)+.5-center))-(j===b.current?-1:Math.abs(Math.floor(j/cols)+.5-center)));
+  feedGrid();
+}
+function drawTile(s,blob){
+  if(s.dead)return;
+  const image=new Image();image.alt='';
+  s.url=URL.createObjectURL(blob);image.src=s.url;s.el.prepend(image);s.state='ready';
+}
+async function makeTile(b,s){
+  const p=b.pages[s.i], existing=await getThumb(b,s.i);
+  if(s.dead)return;
+  if(existing)return drawTile(s,existing);
+  const blob=await getPageBlob(p);if(s.dead)return;
+  await inspectBlob(b,p,blob);if(s.dead)return;
+  let previewBlob;
+  if(typeof createImageBitmap==='function'&&p.w&&p.h){
+    let bitmap;
+    try{
+      const f=Math.min(1,216/p.w,640/p.h);
+      bitmap=await createImageBitmap(blob,{resizeWidth:Math.max(1,Math.round(f*p.w)),resizeHeight:Math.max(1,Math.round(f*p.h)),resizeQuality:'low'});
+      if(!s.dead)previewBlob=await shrink(bitmap,bitmap.width,bitmap.height);
+    }catch{}finally{bitmap?.close()}
+  }
+  if(s.dead)return;
+  if(!previewBlob){
+    const {img,url}=await imageLoad(blob,s);
+    try{
+      if(s.dead)return;
+      if(sized(p,[img.naturalWidth,img.naturalHeight]))changed(b);
+      previewBlob=await shrink(img,img.naturalWidth,img.naturalHeight);
+    }finally{URL.revokeObjectURL(url);img.removeAttribute('src')}
+  }
+  if(!previewBlob)throw Error('thumb');
+  if(!s.dead){keepThumb(b,s.i,previewBlob);drawTile(s,previewBlob)}
+}
+function feedGrid(){
+  if(!book||!gallery.open||document.hidden)return;
+  for(const i of gridOrder){
+    if(tileBusy>=2)return;
+    const s=tiles.get(i);
+    if(!s||s.state!=='waiting')continue;
+    if(book.thumbs.has(i)){drawTile(s,book.thumbs.get(i));continue}
+    if(tileBusy && book.layout.pixels(i)>10000000)return;
+    tileBusy++;s.state='running';
+    makeTile(book,s).catch(()=>{
+      if(!s.dead){s.el.classList.add('failed');s.el.append('원본 열기')}
+    }).finally(()=>{tileBusy--;feedGrid()});
+  }
+}
+scroller.addEventListener('scroll',()=>{
+  if(!gridFrame)gridFrame=requestAnimationFrame(()=>{gridFrame=0;renderGrid()});
+},{passive:true});
+$('show-gallery').onclick=()=>{
+  if(!book)return;
+  $('gallery-count').textContent=book.pages.length+'쪽';
+  dialog(gallery);renderGrid(true);
+};
+$('page-select').onchange=e=>{
+  if(e.target.value!=='')jumpAndClose(Number(e.target.value));
+};
+$('jump').onclick=()=>{
+  if(!book)return;
+  $('out-of').textContent='/ '+book.pages.length+'쪽';
+  const select=$('page-select');
+  if(select.options.length!==book.pages.length+1){
+    const fragment=document.createDocumentFragment();
+    fragment.append(new Option('목록에서 고르기',''));
+    for(let i=0;i<book.pages.length;i++)fragment.append(new Option((i+1)+'쪽',String(i)));
+    select.replaceChildren(fragment);
+  }
+  select.value='';
+  $('target').value=book.current+1;
+  $('target').setCustomValidity('');
+  dialog($('goto'));$('target').focus({preventScroll:true});$('target').select();
+};
+$('target').oninput=()=>$('target').setCustomValidity('');
+function jumpAndClose(i){$('goto').close();goTo(i)}
+$('first').onclick=()=>jumpAndClose(0);
+$('last').onclick=()=>jumpAndClose(book.pages.length-1);
+$('jump-form').onsubmit=e=>{
+  e.preventDefault();
+  const n=Number($('target').value);
+  if(!Number.isInteger(n)||n<1||n>book.pages.length){
+    $('target').setCustomValidity('1부터 '+book.pages.length+' 사이의 번호를 입력해 주세요.');
+    $('target').reportValidity();return;
+  }
+  jumpAndClose(n-1);
+};
+$('previous').onclick=()=>goTo(book.current-1);
+$('next-page').onclick=()=>goTo(book.current+1);
+$('quit').onclick=leave;
+$('reader').addEventListener('click',e=>{
+  if(!e.target.closest('button') && opts.bar!=='fixed')showDock(dock.classList.contains('off'));
 });
+window.addEventListener('keydown',e=>{
+  if(!book || document.querySelector('dialog[open]') || e.metaKey||e.altKey||e.ctrlKey)return;
+  if(e.key==='ArrowLeft')goTo(book.current-1);
+  if(e.key==='ArrowRight')goTo(book.current+1);
+  if(e.key==='g')$('show-gallery').click();
+  if(e.key==='j')$('jump').click();
+  if(e.key==='Escape')showDock(true);
+});
+window.addEventListener('scroll',()=>{
+  if(!book)return;
+  book.lastMove=performance.now();
+  if(opts.bar==='auto'&&Math.abs(book.lastY-scrollY)>8&&!document.querySelector('dialog[open]'))showDock(false);
+  schedule();
+},{passive:true});
+let resizeFrame=0;
+window.addEventListener('resize',()=>{
+  if(!book||resizeFrame)return;
+  resizeFrame=requestAnimationFrame(()=>{
+    resizeFrame=0;
+    if(!book)return;
+    if(book.layout.width!==viewer.clientWidth)relayout(book);else{geometry(book);schedule()}
+    if(gallery.open)renderGrid(true);
+  });
+});
+function wake(){
+  if(!book||document.hidden)return;
+  const b=book;
+  for(const s of [...b.slots.values()]){
+    const img=s.el.querySelector('img:not(.low)');
+    if(s.state==='error'||(s.state==='ready'&&(!img||!img.naturalWidth)))retry(b,s);
+  }
+  schedule();feedGrid();
+}
+window.addEventListener('pageshow',wake);
+window.addEventListener('pagehide',()=>rememberPosition(book));
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){rememberPosition(book);if(book)writeSizes(book)}
+  else wake();
+});
+for(const [btn,id] of [['open','file-input'],['open-folder','folder-input']]){
+  $(btn).onclick=()=>{if(!opening){$(id).value='';$(id).click()}};
+  $(id).onchange=()=>{
+    const files=Array.from($(id).files);
+    openBook(files);
+  };
+}
+if(!('webkitdirectory' in $('folder-input')))$('open-folder').hidden=true;
+$('sample').onclick=async()=>{
+  if(opening)return;
+  const button=$('sample');button.disabled=true;
+  const label=button.querySelector('small');label.textContent='준비 중…';
+  try{
+    const files=await Promise.all(Array.from({length:9},async(_,i)=>{
+      const result=await fetch('assets/page-'+(i+1)+'.webp');
+      if(!result.ok)throw Error();
+      return new File([await result.blob()],(i+1)+'.webp',{type:'image/webp',lastModified:1});
+    }));
+    if(!book)await openBook(files,true);
+  }catch{alertText('샘플을 열 수 없어요. 연결 상태를 확인한 뒤 다시 시도해 주세요.')}
+  finally{button.disabled=false;label.textContent='샘플 만화 · 9쪽'}
+};
+const drop=document.querySelector('.drop');
+window.addEventListener('dragover',e=>{e.preventDefault();if(!book)drop.hidden=false});
+window.addEventListener('dragleave',e=>{if(!e.relatedTarget)drop.hidden=true});
+window.addEventListener('drop',e=>{
+  e.preventDefault();drop.hidden=true;
+  if(!book && !document.querySelector('dialog[open]'))openBook(Array.from(e.dataTransfer.files));
+});
+if('scrollRestoration' in history)history.scrollRestoration='manual';
