@@ -7,17 +7,22 @@ const frm=document.querySelector('iframe'), log=s=>document.querySelector('pre')
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const el=id=>frm.contentDocument.getElementById(id);
 const click=id=>el(id).click();
+function check(ok,msg){if(!ok)throw Error(msg);log('✓ '+msg)}
 function stat(msg) {
   const rect=el('viewer').querySelector('[aria-label="'+el('number').textContent+'쪽"]')?.getBoundingClientRect();
   const img=el('viewer').querySelectorAll('img:not(.low)');
-  log(msg+' — '+el('number').textContent+'/'+el('total').textContent+' · 상단 '+rect?.top+'px · 원본 '+img.length+'장 · 오류 '+el('viewer').querySelectorAll('button').length);
+  log(msg+' — '+el('number').textContent+'/'+el('page-select').options.length+' · 상단 '+rect?.top+'px · 원본 '+img.length+'장 · 오류 '+el('viewer').querySelectorAll('button').length);
 }
 async function until(fun,limit=10000){
   const t=Date.now();
   while(!fun()){if(Date.now()-t>limit)throw Error('대기 시간 초과');await wait(40)}
 }
 async function jump(n){
- click('jump');el('target').value=n;click('go');await wait(330);
+ const pick=el('page-select');
+ pick.selectedIndex=n-1;
+ pick.dispatchEvent(new Event('change'));
+ await until(()=>el('number').textContent===String(n));
+ await wait(330);
 }
 document.querySelector('button').onclick=async()=>{
  try{
@@ -25,13 +30,39 @@ document.querySelector('button').onclick=async()=>{
   const open=async()=>{const transfer=new DataTransfer();for(const file of files)transfer.items.add(file);
     el('file-input').files=transfer.files;el('file-input').dispatchEvent(new Event('change'));await until(()=>!el('reader').hidden);await wait(300)};
   click('home-settings');if(!el('cache').checked)click('cache');el('prefs').querySelector('[data-dismiss]').click();
-  await open();stat('열기');await jump(1);stat('처음');
-  await jump(501);stat('긴 이미지');log('축소 렌더링 '+el('viewer').querySelectorAll('canvas').length+'장');await jump(783);stat('783쪽 이동');
+  await open();if(el('mode').getAttribute('aria-pressed')==='true')click('mode');stat('열기');
+  check(el('page-select').options.length===1000 && !el('target') && !el('goto'), '1,000쪽 기본 선택 목록');
+  check(!el('dock').querySelector('input'),'숫자 입력란 없음');await jump(1);stat('처음');
+  await jump(501);
+  const longPage=()=>el('viewer').querySelector('[data-page="501"]');
+  // Wait for the real image dimensions. Placeholder offsets are proportional.
+  await until(()=>longPage()?.querySelector('canvas,img:not(.low)') && longPage().offsetHeight>frm.contentWindow.innerHeight+105);
+  stat('긴 이미지');
+  check(Math.abs(longPage().offsetHeight-longPage().clientWidth*6200/2400)<1,'긴 이미지 비율 유지');
+  frm.contentWindow.scrollTo(0,frm.contentWindow.scrollY+105);await wait(180);
+  click('mode');await wait(300);
+  check(el('viewer').querySelectorAll('.sheet:not([hidden])').length===1 && el('number').textContent==='501','한 장씩 보기 전환');
+  check(Math.abs(frm.contentWindow.scrollY-105)<=2,'긴 이미지 내부 위치 유지');
+  click('mode');await wait(200);
+  check(Math.abs(longPage().getBoundingClientRect().top+105)<=2,'연속 보기로 되돌려도 같은 위치');
+  click('mode');
+  click('next-page');await wait(180);check(el('number').textContent==='502','한 장 앞으로');
+  click('previous');await wait(180);check(el('number').textContent==='501','한 장 뒤로');
+  click('mode');await wait(300);
+  check(el('viewer').querySelectorAll('.sheet:not([hidden])').length>=2 && el('number').textContent==='501','세로 연속 보기 복귀');
+  const page=el('viewer').querySelector('[data-page="501"]');
+  check(!!page && frm.contentWindow.getComputedStyle(page,'::after').content.includes('501'),'페이지 위 번호 유지');
+  log('축소 렌더링 '+el('viewer').querySelectorAll('canvas').length+'장');await jump(783);stat('783쪽 이동');
   click('show-gallery');await wait(850);log('갤러리 선택 '+el('tiles').querySelector('[aria-current=true]')?.textContent+'쪽 · 썸네일 '+el('tiles').querySelectorAll('img').length+'장');
   el('tiles').querySelector('[aria-label="784쪽으로 이동"]').click();await wait(400);stat('갤러리 784쪽 선택');
-  click('jump');el('page-select').value='999';el('page-select').dispatchEvent(new Event('change'));await wait(500);stat('목록으로 마지막');
+  check(el('number').textContent==='784','갤러리에서 본문 이동');
+  await jump(1000);stat('목록으로 마지막');
+  check(el('next-page').disabled && el('page-select').selectedIndex===999,'마지막 쪽 선택 및 다음 버튼 비활성화');
   await jump(370);await wait(1200);stat('손상 페이지');
   await jump(124);stat('다른 쪽 이동');
+  click('mode');await wait(150);await jump(243);
+  check(el('viewer').querySelector('.sheet:not([hidden])').dataset.page==='243','한 장씩 보기에서 쪽 목록 선택');
+  click('mode');await jump(124);
   frm.width=844;frm.height=393;await wait(350);stat('가로');
   frm.width=393;frm.height=852;await wait(400);stat('세로');
   click('quit');await wait(250);await open();stat('다시 열기');
@@ -41,8 +72,8 @@ document.querySelector('button').onclick=async()=>{
   await wait(500);stat('역방향 스크롤');
   await jump(124);
   click('settings');el('prefs').querySelector('[data-value=tap]').click();el('prefs').querySelector('[data-dismiss]').click();
-  await wait(300);click('viewer');await wait(400);log('탭으로 숨기기 · 불투명도 '+getComputedStyle(el('dock')).opacity);
-  click('viewer');await wait(400);log('탭으로 복원 · 불투명도 '+getComputedStyle(el('dock')).opacity);
+  await wait(300);click('viewer');await wait(400);check(frm.contentWindow.getComputedStyle(el('dock')).visibility==='hidden' && el('dock').inert,'탭으로 숨기기');
+  click('viewer');await wait(400);check(frm.contentWindow.getComputedStyle(el('dock')).visibility==='visible' && !el('dock').inert,'탭으로 복원');
   click('settings');el('prefs').querySelector('[data-value=fixed]').click();click('clear');await wait(300);log(el('cache-result').textContent);
   el('prefs').querySelector('[data-dismiss]').click();click('quit');log('완료');
  }catch(e){log(e.message+' '+e.stack)}

@@ -45,6 +45,24 @@ class BookLayout {
     }
     return result;
   }
+  singleWindow(i,dir){
+    const result=[i];
+    let pixels=this.pixels(i);
+    for(const n of [i+dir,i-dir]){
+      if(n<0||n>=this.pages.length||pixels+this.pixels(n)>24000000)continue;
+      pixels+=this.pixels(n);result.push(n);
+    }
+    return result;
+  }
+  // Leave short pages centred over the toolbar. Long strips retain native scrolling.
+  singleFrame(i,available,f=0){
+    const height=this.height(i);
+    return {
+      offset:Math.max(0,Math.floor((available-height)/2)),
+      extent:Math.max(available,height),
+      scroll:Math.max(0,Math.min(height*f,height-available))
+    };
+  }
   pixels(i){const p=this.pages[i];return p.w?p.w*p.h:2500000}
 }
 if(typeof module!=='undefined')module.exports=BookLayout;

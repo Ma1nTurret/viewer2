@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const viewer=$('viewer'), dock=$('dock'), gallery=$('pages'), grid=$('tiles'), scroller=$('tiles-scroll');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+const picker=$('page-select');
 
 function load(key,fallback){
   try{return JSON.parse(localStorage.getItem('viewer2:'+key))??fallback}catch{return fallback}
@@ -10,7 +10,7 @@ function load(key,fallback){
 function save(key,value){
   try{localStorage.setItem('viewer2:'+key,JSON.stringify(value));return true}catch{return false}
 }
-const opts={finish:'glass',gap:'0',bar:'fixed',remember:true,cache:false,...load('prefs',{})};
+const opts={finish:'glass',gap:'0',bar:'fixed',paged:false,labels:true,remember:true,cache:false,...load('prefs',{})};
 let book=null, opening=false, toastTimer, autoTimer, redraw=0, saving=0, remeasure=0;
 function tell(msg,ms=2350){
   clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false;
@@ -106,13 +106,20 @@ async function getThumb(b,i){
 }
 function rememberPosition(b){
   if(!opts.remember||!b||book!==b||b.sample)return;
-  const position=b.layout.point(scrollY);
+  const position=currentPoint(b);
   const record=load('progress',[]);
   const success=save('progress',[{key:b.key,...position},...record.filter(x=>x.key!==b.key)].slice(0,150));
   if(!success && !b.storageError){tell('브라우저에서 읽던 위치를 저장하지 못했어요.');b.storageError=true}
 }
 function reflect(){
   document.body.dataset.finish=opts.finish;
+  viewer.classList.toggle('labels',opts.labels);
+  $('labels').checked=opts.labels;
+  const mode=$('mode');
+  mode.setAttribute('aria-pressed',String(opts.paged));
+  mode.title=opts.paged?'세로로 이어 보기':'한 장씩 보기';
+  mode.setAttribute('aria-label',mode.title);
+  mode.querySelector('use').setAttribute('href',opts.paged?'#down':'#across');
   document.querySelectorAll('[data-set]').forEach(el=>el.setAttribute('aria-pressed',opts[el.dataset.set]===el.dataset.value));
   $('remember').checked=opts.remember;$('cache').checked=opts.cache;
   $('bar-hint').textContent={
@@ -128,6 +135,9 @@ document.querySelectorAll('[data-set]').forEach(el=>el.onclick=()=>{
   opts[el.dataset.set]=el.dataset.value;save('prefs',opts);reflect();
   if(book && el.dataset.set==='gap')relayout(book);
 });
+$('labels').onchange=e=>{
+  opts.labels=e.target.checked;save('prefs',opts);reflect();
+};
 $('remember').onchange=e=>{
   opts.remember=e.target.checked;save('prefs',opts);
   if(!opts.remember)save('progress',[]);
@@ -162,29 +172,71 @@ function changed(b){
   if(b!==book||remeasure)return;
   remeasure=requestAnimationFrame(()=>{remeasure=0;if(book===b)relayout(b)});
 }
-function geometry(b){
-  viewer.style.height=b.layout.end+'px';
-  const last=b.pages.length-1;
-  $('tail').style.height=Math.max(0,innerHeight-b.layout.height(last))+'px';
+// The stored point is always a page and a fraction, regardless of display mode.
+// A short single page cannot scroll down to the old offset. Keep that offset
+// until the reader deliberately moves or chooses another page.
+function currentPoint(b){
+  const y=Math.max(0,scrollY);
+  if(b.single===null)return b.layout.point(y);
+  if(Math.abs(b.snapY-y)<1)return {i:b.single,f:b.snapFraction};
+  return {i:b.single,f:Math.min(.99999,y/b.layout.height(b.single))};
+}
+function setScroll(b,y){
+  b.lastY=Math.max(0,Math.round(y));
+  if(Math.abs(scrollY-y)>.5)scrollTo(0,y);
+}
+function geometry(b,f=0){
+  const l=b.layout;
+  viewer.classList.toggle('single',b.single!==null);
+  if(b.single===null){
+    viewer.style.height=l.end+'px';
+    $('tail').style.height=Math.max(0,innerHeight-l.height(b.pages.length-1))+'px';
+  }else{
+    const bar=dock.offsetHeight;
+    const box=l.singleFrame(b.single,Math.max(1,innerHeight-bar),f);
+    b.singleTop=box.offset;
+    viewer.style.height=box.extent+'px';
+    $('tail').style.height=bar+'px';
+    b.snapY=box.scroll;b.snapFraction=f;
+  }
   for(const [i,slot] of b.slots)place(b,i,slot.el);
 }
 function place(b,i,element){
-  element.style.top=b.layout.y[i]+'px';element.style.height=b.layout.height(i)+'px';
+  element.hidden=b.single!==null && i!==b.single;
+  element.style.top=(b.single===null?b.layout.y[i]:b.singleTop)+'px';
+  element.style.height=b.layout.height(i)+'px';
 }
 function relayout(b){
   if(b!==book)return;
-  const l=b.layout,anchor=l.point(scrollY), before=scrollY;
-  l.reflow(viewer.clientWidth||l.width,Number(opts.gap));geometry(b);
-  const y=l.top(anchor);
-  if(Math.abs(y-before)>.75)scrollTo(0,y);
+  const l=b.layout,anchor=currentPoint(b);
+  l.reflow(viewer.clientWidth||l.width,Number(opts.gap));
+  geometry(b,anchor.f);
+  setScroll(b,b.single===null ? l.top(anchor):b.snapY);
   schedule();
 }
 function goTo(i,f=0){
-  const b=book;if(!b)return;
+  const b=book;
+  if(!b||!Number.isInteger(i))return;
   i=Math.min(b.pages.length-1,Math.max(0,i));
   b.dir=i>=b.current?1:-1;
-  scrollTo(0,b.layout.top({i,f}));
+  const wasSingle=b.single!==null;
+  b.single=opts.paged?i:null;
+  if(wasSingle||opts.paged)geometry(b,f);
+  setScroll(b,opts.paged?b.snapY:b.layout.top({i,f}));
   paint();showDock(true);
+}
+function toggleMode(){
+  if(!book)return;
+  const {i,f}=currentPoint(book);
+  opts.paged=!opts.paged;
+  save('prefs',opts);reflect();
+  goTo(i,f);
+  tell(opts.paged?'한 장씩 보기':'세로로 이어 보기',950);
+}
+function step(n){
+  if(!book)return;
+  const i=book.current+n;
+  if(i>=0 && i<book.pages.length)goTo(i);
 }
 function schedule(){
   if(redraw)return;
@@ -203,12 +255,16 @@ function release(s){
 function paint(){
   const b=book;if(!b)return;
   const y=Math.max(0,scrollY),h=innerHeight;
-  if(y!==b.lastY)b.dir=y>b.lastY?1:-1;
+  if(b.single===null && y!==b.lastY)b.dir=y>b.lastY?1:-1;
   b.lastY=y;
-  const l=b.layout, order=l.visible(y,h,b.dir);
-  const current=l.index(y+1);
+  const l=b.layout, current=b.single??l.index(y);
+  const order=b.single===null?l.visible(y,h,b.dir):l.singleWindow(current,b.dir);
   if(b.current!==current){
-    b.current=current;$('number').textContent=current+1;
+    b.current=current;
+    $('number').textContent=current+1;
+    $('number').classList.toggle('long',current>=999);
+    picker.selectedIndex=current;
+    $('jump').title=(current+1)+' / '+b.pages.length;
     $('previous').disabled=current===0;$('next-page').disabled=current===b.pages.length-1;
   }
   const keep=new Set(order);
@@ -218,7 +274,8 @@ function paint(){
   for(const i of order){
     if(b.slots.has(i))continue;
     const el=create('section','sheet'),label=create('span','state');
-    el.setAttribute('aria-label',(i+1)+'쪽');label.textContent=(i+1)+'쪽';el.append(label);
+    el.dataset.page=i+1;
+    el.setAttribute('aria-label',(i+1)+'쪽');label.textContent='…';el.append(label);
     const s={el,i,state:'waiting'};b.slots.set(i,s);
     place(b,i,el);viewer.append(el);
     preview(b,s);
@@ -399,7 +456,7 @@ async function openBook(files,sample=false){
     if(!pages.length)throw Error(warnings.join('\n')||'열 수 있는 이미지가 없어요. 이미지나 ZIP 파일을 선택해 주세요.');
     const key=await ReaderFiles.key(pages);
     const pos=opts.remember && !sample && load('progress',[]).find(x=>x.key===key);
-    const b={key,pages,sample,slots:new Map(),thumbs:new Map(),order:[],current:-1,dir:1,active:0,lastMove:0,lastY:0};
+    const b={key,pages,sample,slots:new Map(),thumbs:new Map(),order:[],current:-1,single:null,dir:1,active:0,lastMove:0,lastY:0};
     if(opts.cache&&!sample){
       rememberBook(b);
       const dims=await Promise.race([access('get',key+':sizes').catch(cacheFail),pause(100)]);
@@ -408,7 +465,9 @@ async function openBook(files,sample=false){
     if(book)leave();
     book=b;
     $('home').hidden=true;$('reader').hidden=dock.hidden=false;document.documentElement.classList.add('reading');
-    $('total').textContent=pages.length;
+    const choices=document.createDocumentFragment();
+    for(let i=0;i<pages.length;i++)choices.append(new Option(String(i+1),String(i)));
+    picker.replaceChildren(choices);
     b.layout=new BookLayout(pages,viewer.clientWidth,Number(opts.gap));
     geometry(b);
     goTo(pos?.i||0,pos?.f||0);
@@ -523,55 +582,53 @@ $('show-gallery').onclick=()=>{
   $('gallery-count').textContent=book.pages.length+'쪽';
   dialog(gallery);renderGrid(true);
 };
-$('page-select').onchange=e=>{
-  if(e.target.value!=='')jumpAndClose(Number(e.target.value));
-};
-$('jump').onclick=()=>{
-  if(!book)return;
-  $('out-of').textContent='/ '+book.pages.length+'쪽';
-  const select=$('page-select');
-  if(select.options.length!==book.pages.length+1){
-    const fragment=document.createDocumentFragment();
-    fragment.append(new Option('목록에서 고르기',''));
-    for(let i=0;i<book.pages.length;i++)fragment.append(new Option((i+1)+'쪽',String(i)));
-    select.replaceChildren(fragment);
-  }
-  select.value='';
-  $('target').value=book.current+1;
-  $('target').setCustomValidity('');
-  dialog($('goto'));$('target').focus({preventScroll:true});$('target').select();
-};
-$('target').oninput=()=>$('target').setCustomValidity('');
-function jumpAndClose(i){$('goto').close();goTo(i)}
-$('first').onclick=()=>jumpAndClose(0);
-$('last').onclick=()=>jumpAndClose(book.pages.length-1);
-$('jump-form').onsubmit=e=>{
-  e.preventDefault();
-  const n=Number($('target').value);
-  if(!Number.isInteger(n)||n<1||n>book.pages.length){
-    $('target').setCustomValidity('1부터 '+book.pages.length+' 사이의 번호를 입력해 주세요.');
-    $('target').reportValidity();return;
-  }
-  jumpAndClose(n-1);
-};
-$('previous').onclick=()=>goTo(book.current-1);
-$('next-page').onclick=()=>goTo(book.current+1);
+// Put the native picker directly over the number, including on iOS Safari.
+picker.addEventListener('pointerdown',()=>clearTimeout(autoTimer));
+picker.addEventListener('change',()=>{
+  const i=picker.selectedIndex;
+  picker.blur();
+  if(i>=0)goTo(i);
+});
+picker.addEventListener('blur',()=>{
+  if(book && !dock.classList.contains('off'))showDock(true);
+});
+function showPicker(){
+  showDock(true);clearTimeout(autoTimer);
+  picker.focus({preventScroll:true});
+  try{picker.showPicker?.()}catch{}
+}
+$('previous').onclick=()=>step(-1);
+$('next-page').onclick=()=>step(1);
+$('mode').onclick=toggleMode;
 $('quit').onclick=leave;
 $('reader').addEventListener('click',e=>{
-  if(!e.target.closest('button') && opts.bar!=='fixed')showDock(dock.classList.contains('off'));
+  if(!book||e.target.closest('button'))return;
+  if(opts.paged && (window.visualViewport?.scale??1)<=1){
+    const rect=viewer.getBoundingClientRect();
+    const x=(e.clientX-rect.left)/rect.width;
+    if(x<.27||x>.73){
+      const hidden=dock.classList.contains('off');
+      step(x<.27?-1:1);
+      if(hidden)showDock(false);
+      return;
+    }
+  }
+  if(opts.bar!=='fixed')showDock(dock.classList.contains('off'));
 });
 window.addEventListener('keydown',e=>{
   if(!book || document.querySelector('dialog[open]') || e.metaKey||e.altKey||e.ctrlKey)return;
-  if(e.key==='ArrowLeft')goTo(book.current-1);
-  if(e.key==='ArrowRight')goTo(book.current+1);
+  if(e.target===picker)return;
+  if(e.key==='ArrowLeft')step(-1);
+  if(e.key==='ArrowRight')step(1);
+  if(e.key==='m')toggleMode();
   if(e.key==='g')$('show-gallery').click();
-  if(e.key==='j')$('jump').click();
+  if(e.key==='j')showPicker();
   if(e.key==='Escape')showDock(true);
 });
 window.addEventListener('scroll',()=>{
   if(!book)return;
   book.lastMove=performance.now();
-  if(opts.bar==='auto'&&Math.abs(book.lastY-scrollY)>8&&!document.querySelector('dialog[open]'))showDock(false);
+  if(opts.bar==='auto'&&document.activeElement!==picker&&Math.abs(book.lastY-scrollY)>8&&!document.querySelector('dialog[open]'))showDock(false);
   schedule();
 },{passive:true});
 let resizeFrame=0;
@@ -580,7 +637,7 @@ window.addEventListener('resize',()=>{
   resizeFrame=requestAnimationFrame(()=>{
     resizeFrame=0;
     if(!book)return;
-    if(book.layout.width!==viewer.clientWidth)relayout(book);else{geometry(book);schedule()}
+    if(book.layout.width!==viewer.clientWidth || book.single!==null)relayout(book);else{geometry(book);schedule()}
     if(gallery.open)renderGrid(true);
   });
 });
@@ -589,7 +646,7 @@ function wake(){
   const b=book;
   for(const s of [...b.slots.values()]){
     const img=s.el.querySelector('img:not(.low)');
-    if(s.state==='error'||(s.state==='ready'&&(!img||!img.naturalWidth)))retry(b,s);
+    if(s.state==='error'||(s.state==='ready'&&!s.canvas&&(!img||!img.naturalWidth)))retry(b,s);
   }
   schedule();feedGrid();
 }

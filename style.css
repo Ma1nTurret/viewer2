@@ -20,10 +20,10 @@ h1 span{color:#ff975b}
 .launch{width:min(88vw,454px);margin-top:-3svh;position:relative;text-align:center}
 .launch h2{font-weight:730;font-size:clamp(26px,4.2svh,35px);line-height:1.32;letter-spacing:-.05em}
 .launch p{font-size:16px;color:var(--support);margin:9px 0 27px;word-break:keep-all}
-.actions,.jump-actions{display:flex;gap:12px}
-.actions button,.primary,.jump-actions button{border-radius:17px;min-height:57px;flex:1;font-size:17px}
+.actions{display:flex;gap:12px}
+.actions button,.primary{border-radius:17px;min-height:57px;flex:1;font-size:17px}
 .primary{background:var(--warm);color:#201710;font-weight:700}
-.secondary,.jump-actions button:not(.primary){background:#ffffff12;border:1px solid #ffffff26}
+.secondary{background:#ffffff12;border:1px solid #ffffff26}
 .actions button:hover,.sample:hover{filter:brightness(1.09)}
 .sample{display:flex;text-align:left;padding:12px 14px 12px 12px;border-radius:18px;width:100%;gap:14px;margin:22px 0 0;background:#ffffff08;box-shadow:inset 0 0 0 1px #ffffff1c}
 .sample img{width:50px;height:60px;object-fit:cover;object-position:center 44%;border-radius:9px}
@@ -46,7 +46,7 @@ h1 span{color:#ff975b}
 @media(min-width:621px) and (max-height:520px){.scenery{height:39svh}.launch{margin-top:-12px}.launch h2{font-size:24px}.actions button{min-height:48px}.launch p{margin:4px 0 10px}.sample{padding:7px 15px}.sample img{height:46px}}
 @media(max-width:360px){.sample{gap:9px}.try svg{display:none}.launch p{font-size:15px}}
 /* Page scrolling stays on the document so Safari's scroll indicator remains useful. */
-html.reading{background:#0a0b0e}
+html.reading{background:#0a0b0e;scrollbar-gutter:stable}
 #reader{margin:auto;max-width:850px;width:100%;min-height:100svh}
 #viewer{position:relative}
 .sheet{position:absolute;left:0;width:100%;overflow:hidden;background:#17191f;display:grid;place-items:center;contain:layout paint}
@@ -55,18 +55,71 @@ html.reading{background:#0a0b0e}
 .sheet .low{filter:blur(2px)}
 .sheet .state{position:absolute;top:min(36svh,45%);background:#242831cf;padding:7px 16px;border-radius:14px;color:#c3c8d3;font-size:14px}
 .sheet button.state,.tile.failed{background:#252d3b;color:#ffc3a2;min-height:46px;white-space:normal}
-#tail{min-height:calc(88px + var(--bottom))}
-.dock{z-index:5;position:fixed;bottom:calc(12px + var(--bottom));left:50%;transform:translateX(-50%);width:min(calc(100% - 28px),422px);border-radius:36px;padding:7px;display:flex;align-items:center;justify-content:space-between;transition:transform .15s;color:white}
-.dock.off{visibility:hidden;pointer-events:none;opacity:0;transform:translate(-50%,12px)}
-.dock button{height:46px;width:46px;border-radius:50%}
-.dock button:hover,.round:hover{background-color:#ffffff1f}
-.stepper{display:flex;align-items:center;justify-content:space-between;border-radius:30px;background:#060e1b4f;box-shadow:inset 0 1px 3px #0002,0 1px 0 #ffffff28}
-.stepper button{width:40px}
-.stepper svg{width:18px}
-#jump{width:auto;min-width:76px;padding:0 5px;gap:6px;font-size:14px;font-variant-numeric:tabular-nums;color:#dadfe8;border-radius:14px;font-weight:500}
-#jump b{color:white;font-size:18px}
-body[data-finish=solid] .dock{background:#191e29;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 1px 6px #0006;border:1px solid #ffffff28}
-@media(max-width:365px){.dock{width:calc(100% - 12px);padding:4px}.stepper button{width:32px}.dock>button{width:39px}#jump{min-width:65px;gap:3px}}
+/* Page numbers sit on the artwork, never between adjacent strips. */
+#viewer.labels .sheet::after{
+  content:attr(data-page);position:absolute;top:5px;left:6px;pointer-events:none;
+  padding:1px 5px;border-radius:4px;background:rgb(12 15 21 / 52%);color:rgb(255 255 255 / 94%);
+  font:500 11px/15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;letter-spacing:.01em;
+}
+#viewer.single .sheet{background:transparent}
+#tail{min-height:calc(46px + max(2px,var(--bottom)))}
+.round:hover{background-color:#ffffff1f}
+/* One shared backdrop on the bottom edge. Each key borrows the colours
+   underneath without asking WebKit to blur seven separate layers. */
+.dock{
+  z-index:5;position:fixed;inset:auto 0 0;
+  padding:2px max(6px,env(safe-area-inset-right),env(safe-area-inset-left)) max(2px,var(--bottom));
+  color:white;background:#20252b;
+}
+.dock.off{visibility:hidden;pointer-events:none}
+.keys{max-width:432px;display:flex;justify-content:space-between;align-items:center;margin:auto}
+.group{display:flex}
+.key{
+  position:relative;isolation:isolate;display:grid;place-items:center;flex:none;
+  width:min(11.8vw,49px);height:44px;color:white;cursor:pointer;
+  touch-action:manipulation;user-select:none;
+}
+.key::before{
+  content:"";position:absolute;inset:3px 2px;border-radius:6px;z-index:-1;
+  background:#68717a;pointer-events:none;transition:transform 90ms,background-color 100ms;
+}
+.key svg{width:21px;height:21px;stroke-width:1.65}
+#previous svg,#next-page svg{width:19px;height:19px;stroke-width:2.2}
+#number{font:600 17px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.035em}
+#number.long{font-size:14px}
+#page-select{
+  position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;opacity:0;
+  font-size:16px;cursor:pointer;touch-action:manipulation;
+}
+#jump:has(select:focus-visible)::before,.key:focus-visible::before{outline:2px solid white;outline-offset:-2px}
+.key:focus-visible{outline:none}
+.key:disabled{opacity:1}
+.key:disabled svg{opacity:.33}
+.key:disabled::before{opacity:.52}
+[data-finish=glass] .dock{
+  background:linear-gradient(180deg,rgba(15,19,25,.29),rgba(18,22,28,.4));
+  -webkit-backdrop-filter:blur(15px) saturate(165%) brightness(.8);
+  backdrop-filter:blur(15px) saturate(165%) brightness(.8);
+}
+[data-finish=glass] .key::before{
+  background:
+    radial-gradient(104% 73% at 10% -22%,#ffffff69,transparent 86%),
+    radial-gradient(92% 72% at 99% 121%,#ffffff49,transparent 82%),
+    linear-gradient(160deg,#ffffff39,#ffffff1d 60%,#ffffff24),
+    rgb(56 65 77 / 46%);
+  box-shadow:0 1px 5px #03081020;
+}
+[data-finish=glass] .key svg,[data-finish=glass] #number{filter:drop-shadow(0 1px 1.5px #08101b66)}
+#mode[aria-pressed=true]::before{background-color:rgb(244 250 255 / 84%)}
+#mode[aria-pressed=true] svg{color:#17222e;filter:none}
+.key:not(:disabled):active{filter:none}
+.key:not(:disabled):active::before{transform:scale(.93);filter:brightness(1.18)}
+@media(hover:hover){.key:not(:disabled):hover::before{filter:brightness(1.1)}}
+@media(max-width:360px){.key{width:12.3vw}.key::before{inset:4px 1.5px}#number.long{font-size:13px}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  [data-finish=glass] .dock{background:#252b33ed}
+}
 dialog{padding:0;max-width:100%;max-height:90dvh;position:fixed;inset:auto 0 0;margin:0 auto;border:none;color:var(--fg);background:#182133;border-radius:26px 26px 0 0;width:min(100%,510px);box-shadow:0 -1px 0 #ffffff21,0 8px 60px #0005;overscroll-behavior:contain}
 dialog::backdrop{background:#030915a8}
 html:has(dialog[open]){overflow:hidden}
@@ -82,7 +135,7 @@ html:has(dialog[open]){overflow:hidden}
 .tile[aria-current=true]{outline:3px solid var(--warm);outline-offset:1px}
 .tile b{position:absolute;bottom:6px;right:6px;background:#0b1120df;border-radius:20px;font-size:14px;font-weight:650;min-width:27px;padding:3px 8px;font-variant-numeric:tabular-nums}
 .tile[aria-current=true] b{background:var(--warm);color:#101827}
-.options,#jump-form,#notice p{padding:4px 22px calc(16px + var(--bottom))}
+.options,#notice p{padding:4px 22px calc(16px + var(--bottom))}
 fieldset{padding:0;border:0;margin:12px 0 22px;min-width:0}
 legend{font-size:16px;margin-bottom:9px;font-weight:600;padding:0}
 .segment{display:flex;background:#0d1626;border-radius:14px;padding:4px;gap:2px}
@@ -96,16 +149,11 @@ input[role=switch]:checked{background:var(--warm)}
 input[role=switch]::after{content:"";display:block;width:23px;height:23px;border-radius:50%;background:white;margin:3px;transition:transform .15s}
 input[role=switch]:checked::after{transform:translateX(19px)}
 .clear{min-height:44px;font-size:15px;color:#ffba91}
-#goto,#notice{inset:0;margin:auto;width:min(92%,395px);border-radius:22px}
-#jump-form{padding:6px 20px 22px}
-.entry{display:flex;align-items:center;gap:12px;margin:0 0 20px;color:var(--support);font-size:19px}
-.entry input{flex:1;min-width:0;border:1px solid #65728a;background:#0f1726;padding:8px 14px;color:white;font-size:24px;border-radius:13px;font-variant-numeric:tabular-nums}
-.jump-actions button{min-height:47px;border-radius:14px;font-size:16px}
-.jump-actions .primary{flex:1.5}
+#notice{inset:0;margin:auto;width:min(92%,395px);border-radius:22px}
 #notice p{white-space:pre-line;overflow-wrap:anywhere;padding-bottom:16px}
 #notice .primary{margin:0 20px 20px;width:calc(100% - 40px);min-height:46px}
 #toast,#loading{z-index:10;position:fixed;left:50%;bottom:calc(90px + var(--bottom));transform:translateX(-50%);font-size:15px;background:#1c293ef5;padding:12px 18px;border-radius:22px;box-shadow:0 3px 25px #0004;color:white;max-width:90%;width:max-content;text-align:center;word-break:keep-all}
-#toast{pointer-events:none}
+#toast{pointer-events:none;bottom:calc(57px + var(--bottom));padding:7px 12px;border-radius:7px;font-size:13px;background:#141a22e0;box-shadow:0 1px 8px #0002}
 #loading{bottom:50%;display:flex;gap:12px;align-items:center}
 #loading i{border:2px solid #fff5;border-top-color:#fff;width:18px;height:18px;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -113,7 +161,3 @@ input[role=switch]:checked::after{transform:translateX(19px)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 .sheet canvas{width:100%;height:100%;position:absolute;inset:0}
-.picker{position:relative;margin:0 0 18px}
-.picker select{appearance:none;width:100%;background:#26334a;color:white;border:none;border-radius:13px;font:inherit;text-indent:0;padding:13px 38px 13px 15px}
-.picker svg{position:absolute;pointer-events:none;right:14px;top:13px;transform:rotate(90deg);width:18px}
-@media(max-height:500px){#goto .heading{padding:9px 18px}.entry,.picker{margin-bottom:10px}.picker select{padding-block:9px}}
