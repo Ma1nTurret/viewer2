@@ -58,12 +58,11 @@
       <button id="settings" class="key" aria-label="읽기 설정" title="읽기 설정"><svg><use href="#gear"/></svg></button>
       <button id="show-gallery" class="key" aria-label="페이지 갤러리" title="페이지 갤러리"><svg><use href="#gallery"/></svg></button>
     </div>
-    <div class="group" id="page-controls">
+    <div class="group">
       <button id="previous" class="key" aria-label="이전 페이지" title="이전 페이지"><svg><use href="#prev"/></svg></button>
-      <label id="jump" class="key">
-        <span id="number" aria-hidden="true">1</span>
-        <select id="page-select" aria-label="페이지 이동"></select>
-      </label>
+      <button id="jump" class="key" aria-haspopup="dialog" aria-controls="page-menu" aria-label="페이지 이동">
+        <span id="number">1</span>
+      </button>
       <button id="next-page" class="key" aria-label="다음 페이지" title="다음 페이지"><svg><use href="#next"/></svg></button>
     </div>
     <div class="group">
@@ -72,6 +71,11 @@
     </div>
   </div>
 </nav>
+<dialog id="page-menu" aria-label="페이지 이동">
+  <div id="page-select" role="listbox" tabindex="0" autofocus aria-label="쪽 번호">
+    <div id="page-list" role="presentation"></div>
+  </div>
+</dialog>
 <dialog id="pages" aria-labelledby="pages-title">
   <div class="heading"><h2 id="pages-title">페이지 <small id="gallery-count"></small></h2>
     <button class="round" data-dismiss aria-label="갤러리 닫기"><svg><use href="#close"/></svg></button>
@@ -85,8 +89,8 @@
       <div class="segment"><button data-set="bar" data-value="fixed">항상 표시</button><button data-set="bar" data-value="tap">탭으로 표시</button><button data-set="bar" data-value="auto">자동 숨김</button></div>
       <p id="bar-hint"></p>
     </fieldset>
-    <fieldset><legend>페이지 이동 버튼 위치</legend>
-      <div class="segment"><button data-set="position" data-value="center">가운데</button><button data-set="position" data-value="right">오른쪽</button></div>
+    <fieldset><legend>페이지 목록 정렬</legend>
+      <div class="segment"><button data-set="listAlign" data-value="center">가운데</button><button data-set="listAlign" data-value="right">오른쪽</button></div>
     </fieldset>
     <fieldset><legend>메뉴 스타일</legend>
       <div class="segment"><button data-set="finish" data-value="glass">리퀴드 글래스</button><button data-set="finish" data-value="solid">단색</button></div>

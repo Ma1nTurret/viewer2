@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const viewer=$('viewer'), dock=$('dock'), gallery=$('pages'), grid=$('tiles'), scroller=$('tiles-scroll');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const picker=$('page-select'), reader=$('reader');
+const menu=$('page-menu'), picker=$('page-select'), pageList=$('page-list'), reader=$('reader');
 
 function load(key,fallback){
   try{return JSON.parse(localStorage.getItem('viewer2:'+key))??fallback}catch{return fallback}
@@ -10,7 +10,7 @@ function load(key,fallback){
 function save(key,value){
   try{localStorage.setItem('viewer2:'+key,JSON.stringify(value));return true}catch{return false}
 }
-const opts={finish:'glass',gap:'0',bar:'fixed',position:'right',paged:false,labels:true,remember:true,cache:false,...load('prefs',{})};
+const opts={finish:'glass',gap:'0',bar:'fixed',listAlign:'right',paged:false,labels:true,remember:true,cache:false,...load('prefs',{})};
 let book=null, opening=false, toastTimer, autoTimer, redraw=0, saving=0, remeasure=0;
 function tell(msg,ms=2350){
   clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false;
@@ -32,7 +32,7 @@ function dialog(el){
   el.showModal();
 }
 document.querySelectorAll('dialog').forEach(el=>{
-  el.querySelector('[data-dismiss]').onclick=()=>el.close();
+  el.querySelector('[data-dismiss]')?.addEventListener('click',()=>el.close());
   el.addEventListener('click',ev=>{
     if(ev.target!==el)return;
     const b=el.getBoundingClientRect();
@@ -111,24 +111,8 @@ function rememberPosition(b){
   const success=save('progress',[{key:b.key,...position},...record.filter(x=>x.key!==b.key)].slice(0,150));
   if(!success && !b.storageError){tell('브라우저에서 읽던 위치를 저장하지 못했어요.');b.storageError=true}
 }
-// Keep keyboard and VoiceOver order in sync with the visible controls.
-// The close button stays at an outer edge, away from the page arrows.
-function positionControls(){
-  if(dock.dataset.position===opts.position)return;
-  const pages=$('page-controls'), tools=$('mode').parentNode, left=$('show-gallery').parentNode;
-  if(opts.position==='center'){
-    left.prepend($('settings'));
-    tools.append($('quit'));
-    tools.before(pages);
-  }else{
-    left.prepend($('quit'));
-    tools.prepend($('settings'));
-    tools.after(pages);
-  }
-  dock.dataset.position=opts.position;
-}
 function reflect(){
-  positionControls();
+  menu.dataset.align=opts.listAlign;
   document.body.dataset.finish=opts.finish;
   viewer.classList.toggle('labels',opts.labels);
   $('labels').checked=opts.labels;
@@ -288,12 +272,10 @@ function paint(){
     b.current=current;
     $('number').textContent=current+1;
     $('number').classList.toggle('long',current>=999);
-    // Keep the counter live without reselecting in a long option list on every frame.
-    b.pickerDirty=true;
+    $('jump').setAttribute('aria-label','페이지 이동, 현재 '+(current+1)+'쪽');
     $('jump').title=(current+1)+' / '+b.pages.length;
     $('previous').disabled=current===0;$('next-page').disabled=current===b.pages.length-1;
   }
-  if(!b.fast)syncPicker();
   const keep=new Set(order);
   // Keep already decoded neighbours, but skip speculative reads while moving fast.
   const last=b.fast ? l.index(y+h-1) : null;
@@ -478,7 +460,7 @@ function leave(){
   clearTimeout(b.flingTimer);clearTimeout(saving);clearTimeout(autoTimer);cancelAnimationFrame(remeasure);remeasure=0;
   for(const s of b.slots.values())release(s);
   b.slots.clear();b.thumbs.clear();$('file-input').value='';$('folder-input').value='';
-  viewer.replaceChildren();$('page-select').replaceChildren();reader.hidden=dock.hidden=true;
+  viewer.replaceChildren();pageList.replaceChildren();reader.hidden=dock.hidden=true;
   $('home').hidden=false;$('toast').hidden=true;document.documentElement.classList.remove('reading');
   scrollTo(0,0);
 }
@@ -501,9 +483,6 @@ async function openBook(files,sample=false){
     book=b;
     $('home').hidden=true;reader.hidden=dock.hidden=false;document.documentElement.classList.add('reading');
     reader.scrollTop=0;
-    const choices=document.createDocumentFragment();
-    for(let i=0;i<pages.length;i++)choices.append(new Option(String(i+1),String(i)));
-    picker.replaceChildren(choices);
     b.layout=new BookLayout(pages,viewer.clientWidth,Number(opts.gap));
     geometry(b);
     goTo(pos?.i||0,pos?.f||0);
@@ -619,27 +598,75 @@ $('show-gallery').onclick=()=>{
   $('gallery-count').textContent=book.pages.length+'쪽';
   dialog(gallery);renderGrid(true);
 };
-// Put the native picker directly over the number, including on iOS Safari.
-function syncPicker(){
-  if(!book?.pickerDirty)return;
-  picker.selectedIndex=book.current;
-  book.pickerDirty=false;
+// The menu owns its row alignment. Keep only visible numbers and a small buffer.
+const rowHeight=42;
+let cursor=0, prefix='', typedAt=0;
+function drawNumbers(){
+  if(!menu.open||!book)return;
+  const count=book.pages.length;
+  const start=Math.max(0,Math.floor(picker.scrollTop/rowHeight)-4);
+  const stop=Math.min(count,Math.ceil((picker.scrollTop+picker.clientHeight)/rowHeight)+4);
+  const existing=new Set();
+  for(const row of Array.from(pageList.children)){
+    const i=Number(row.dataset.index);
+    if(i<start||i>=stop)row.remove();
+    else existing.add(i);
+  }
+  for(let i=start;i<stop;i++){
+    if(existing.has(i))continue;
+    const row=create('div','page-choice'), num=create('span','');
+    row.dataset.index=i;row.id='choice-'+i;
+    row.style.top=i*rowHeight+'px';row.style.height=rowHeight+'px';
+    row.setAttribute('role','option');
+    row.setAttribute('aria-posinset',i+1);row.setAttribute('aria-setsize',count);
+    row.setAttribute('aria-selected',i===book.current);
+    num.textContent=i+1;row.append(num);
+    pageList.insertBefore(row,pageList.children[i-start]||null);
+  }
+  if(cursor>=start&&cursor<stop)picker.setAttribute('aria-activedescendant','choice-'+cursor);
+  else picker.removeAttribute('aria-activedescendant');
 }
-picker.addEventListener('pointerdown',()=>{clearTimeout(autoTimer);syncPicker()});
-picker.addEventListener('focus',syncPicker);
-picker.addEventListener('change',()=>{
-  const i=picker.selectedIndex;
-  picker.blur();
-  if(i>=0)goTo(i);
-});
-picker.addEventListener('blur',()=>{
-  if(book && !dock.classList.contains('off'))showDock(true);
-});
 function showPicker(){
-  showDock(true);clearTimeout(autoTimer);syncPicker();
-  picker.focus({preventScroll:true});
-  try{picker.showPicker?.()}catch{}
+  if(!book||menu.open)return;
+  if(book.fast)finishFling(book);
+  showDock(true);
+  cursor=book.current;prefix='';
+  pageList.replaceChildren();
+  pageList.style.height=book.pages.length*rowHeight+'px';
+  dialog(menu);
+  picker.scrollTop=(cursor+.5)*rowHeight-picker.clientHeight/2;
+  drawNumbers();
 }
+function choosePage(i){
+  menu.close();goTo(i);
+}
+$('jump').onclick=showPicker;
+picker.addEventListener('scroll',drawNumbers,{passive:true});
+picker.onclick=e=>{
+  const row=e.target.closest('.page-choice');
+  if(row)choosePage(Number(row.dataset.index));
+};
+picker.onkeydown=e=>{
+  if(!book||e.ctrlKey||e.metaKey||e.altKey)return;
+  const last=book.pages.length-1,rows=Math.max(1,Math.floor(picker.clientHeight/rowHeight));
+  const moves={ArrowUp:cursor-1,ArrowDown:cursor+1,Home:0,End:last,PageUp:cursor-rows,PageDown:cursor+rows};
+  if(e.key==='Enter'||e.key===' '){e.preventDefault();choosePage(cursor);return}
+  let next=moves[e.key];
+  if(/^[0-9]$/.test(e.key)){
+    const now=performance.now();
+    prefix=(now-typedAt<800?prefix:'')+e.key;typedAt=now;
+    next=Number(prefix)-1;
+  }else if(typeof next!=='number')return;
+  else prefix='';
+  e.preventDefault();
+  cursor=Math.min(last,Math.max(0,next));
+  const top=cursor*rowHeight;
+  if(top<picker.scrollTop)picker.scrollTop=top;
+  else if(top+rowHeight>picker.scrollTop+picker.clientHeight)picker.scrollTop=top+rowHeight-picker.clientHeight;
+  drawNumbers();
+  pageList.querySelector('.cursor')?.classList.remove('cursor');
+  $('choice-'+cursor)?.classList.add('cursor');
+};
 $('previous').onclick=()=>step(-1);
 $('next-page').onclick=()=>step(1);
 $('mode').onclick=toggleMode;
@@ -660,7 +687,6 @@ reader.addEventListener('click',e=>{
 });
 window.addEventListener('keydown',e=>{
   if(!book || document.querySelector('dialog[open]') || e.metaKey||e.altKey||e.ctrlKey)return;
-  if(e.target===picker)return;
   if(e.key==='ArrowLeft')step(-1);
   if(e.key==='ArrowRight')step(1);
   if(e.key==='m')toggleMode();
@@ -689,7 +715,7 @@ reader.addEventListener('scroll',()=>{
     clearTimeout(b.flingTimer);
     b.flingTimer=setTimeout(()=>finishFling(b),110);
   }
-  if(opts.bar==='auto'&&document.activeElement!==picker&&travel>8&&!document.querySelector('dialog[open]'))showDock(false);
+  if(opts.bar==='auto'&&travel>8&&!document.querySelector('dialog[open]'))showDock(false);
   schedule();
 },{passive:true});
 let resizeFrame=0;
@@ -700,6 +726,7 @@ function resizeReader(){
     if(!book)return;
     if(book.layout.width!==viewer.clientWidth || book.single!==null)relayout(book);else{geometry(book);schedule()}
     if(gallery.open)renderGrid(true);
+    if(menu.open)drawNumbers();
   });
 }
 window.addEventListener('resize',resizeReader);
