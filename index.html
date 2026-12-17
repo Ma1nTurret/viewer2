@@ -48,7 +48,7 @@
 </main>
 <input type="file" multiple id="file-input" accept="image/*,.zip,.cbz,application/zip,application/x-zip-compressed" hidden>
 <input type="file" multiple webkitdirectory id="folder-input" hidden>
-<main id="reader" hidden aria-label="만화 본문">
+<main id="reader" tabindex="0" hidden aria-label="만화 본문">
   <div id="viewer"></div>
   <div id="tail"></div>
 </main>
@@ -58,7 +58,7 @@
       <button id="settings" class="key" aria-label="읽기 설정" title="읽기 설정"><svg><use href="#gear"/></svg></button>
       <button id="show-gallery" class="key" aria-label="페이지 갤러리" title="페이지 갤러리"><svg><use href="#gallery"/></svg></button>
     </div>
-    <div class="group">
+    <div class="group" id="page-controls">
       <button id="previous" class="key" aria-label="이전 페이지" title="이전 페이지"><svg><use href="#prev"/></svg></button>
       <label id="jump" class="key">
         <span id="number" aria-hidden="true">1</span>
@@ -84,6 +84,9 @@
     <fieldset><legend>하단 메뉴</legend>
       <div class="segment"><button data-set="bar" data-value="fixed">항상 표시</button><button data-set="bar" data-value="tap">탭으로 표시</button><button data-set="bar" data-value="auto">자동 숨김</button></div>
       <p id="bar-hint"></p>
+    </fieldset>
+    <fieldset><legend>페이지 이동 버튼 위치</legend>
+      <div class="segment"><button data-set="position" data-value="center">가운데</button><button data-set="position" data-value="right">오른쪽</button></div>
     </fieldset>
     <fieldset><legend>메뉴 스타일</legend>
       <div class="segment"><button data-set="finish" data-value="glass">리퀴드 글래스</button><button data-set="finish" data-value="solid">단색</button></div>

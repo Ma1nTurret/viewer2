@@ -1,5 +1,5 @@
 <!doctype html><html lang="ko"><meta charset="utf-8"><title>Viewer2 화면 테스트</title>
-<style>body{background:#232933;color:white;margin:10px;display:flex;gap:22px;font:16px system-ui}iframe{border:0}button{padding:12px;}pre{font:15px/1.6 system-ui}</style>
+<style>body{background:#232933;color:white;margin:10px;display:flex;gap:22px;font:16px system-ui}iframe{border:0;flex:none}button{padding:12px;}pre{font:15px/1.6 system-ui}</style>
 <iframe width="393" height="852" src="index.html"></iframe>
 <section><button id="test">1,000쪽 검사</button><pre>393 × 852</pre></section>
 <script>
@@ -7,6 +7,24 @@ const frm=document.querySelector('iframe'), log=s=>document.querySelector('pre')
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const el=id=>frm.contentDocument.getElementById(id);
 const click=id=>el(id).click();
+const reader=()=>el('reader');
+function middle(id){
+  const box=el(id).getBoundingClientRect();
+  return box.left+box.width/2;
+}
+function setPosition(value){
+  click('settings');
+  el('prefs').querySelector('[data-set=position][data-value='+value+']').click();
+  el('prefs').querySelector('[data-dismiss]').click();
+}
+function checkPosition(value){
+  const mid=middle('jump'), width=frm.contentWindow.innerWidth;
+  check(value==='center'?Math.abs(mid-width/2)<1:mid>width*.73,'쪽 선택 위치 '+value);
+  check(middle('previous')<mid && mid<middle('next-page'),'이전·번호·다음 순서');
+}
+function dockError(){
+  return Math.abs(el('dock').getBoundingClientRect().bottom-frm.contentWindow.innerHeight);
+}
 function check(ok,msg){if(!ok)throw Error(msg);log('✓ '+msg)}
 function stat(msg) {
   const rect=el('viewer').querySelector('[aria-label="'+el('number').textContent+'쪽"]')?.getBoundingClientRect();
@@ -29,8 +47,17 @@ document.querySelector('button').onclick=async()=>{
   const files=await Promise.all(['part10.zip','part2.zip'].map(async name=>new File([await (await fetch(name)).blob()],name)));
   const open=async()=>{const transfer=new DataTransfer();for(const file of files)transfer.items.add(file);
     el('file-input').files=transfer.files;el('file-input').dispatchEvent(new Event('change'));await until(()=>!el('reader').hidden);await wait(300)};
-  click('home-settings');if(!el('cache').checked)click('cache');el('prefs').querySelector('[data-dismiss]').click();
+  click('home-settings');
+  if(!el('cache').checked)click('cache');
+  if(!el('labels').checked)click('labels');
+  el('prefs').querySelector('[data-value="0"]').click();
+  el('prefs').querySelector('[data-value=fixed]').click();
+  const initial=el('prefs').querySelector('[data-set=position][aria-pressed=true]').dataset.value;
+  el('prefs').querySelector('[data-dismiss]').click();
   await open();if(el('mode').getAttribute('aria-pressed')==='true')click('mode');stat('열기');
+  checkPosition(initial);
+  setPosition('center');checkPosition('center');
+  setPosition('right');checkPosition('right');
   check(el('page-select').options.length===1000 && !el('target') && !el('goto'), '1,000쪽 기본 선택 목록');
   check(!el('dock').querySelector('input'),'숫자 입력란 없음');await jump(1);stat('처음');
   await jump(501);
@@ -39,10 +66,10 @@ document.querySelector('button').onclick=async()=>{
   await until(()=>longPage()?.querySelector('canvas,img:not(.low)') && longPage().offsetHeight>frm.contentWindow.innerHeight+105);
   stat('긴 이미지');
   check(Math.abs(longPage().offsetHeight-longPage().clientWidth*6200/2400)<1,'긴 이미지 비율 유지');
-  frm.contentWindow.scrollTo(0,frm.contentWindow.scrollY+105);await wait(180);
+  reader().scrollBy(0,105);await wait(180);
   click('mode');await wait(300);
   check(el('viewer').querySelectorAll('.sheet:not([hidden])').length===1 && el('number').textContent==='501','한 장씩 보기 전환');
-  check(Math.abs(frm.contentWindow.scrollY-105)<=2,'긴 이미지 내부 위치 유지');
+  check(Math.abs(reader().scrollTop-105)<=2,'긴 이미지 내부 위치 유지');
   click('mode');await wait(200);
   check(Math.abs(longPage().getBoundingClientRect().top+105)<=2,'연속 보기로 되돌려도 같은 위치');
   click('mode');
@@ -63,13 +90,45 @@ document.querySelector('button').onclick=async()=>{
   click('mode');await wait(150);await jump(243);
   check(el('viewer').querySelector('.sheet:not([hidden])').dataset.page==='243','한 장씩 보기에서 쪽 목록 선택');
   click('mode');await jump(124);
-  frm.width=844;frm.height=393;await wait(350);stat('가로');
+  frm.width=844;frm.height=393;await wait(350);stat('가로');checkPosition('right');
   frm.width=393;frm.height=852;await wait(400);stat('세로');
   click('quit');await wait(250);await open();stat('다시 열기');
-  for(let i=0;i<45;i++){frm.contentWindow.scrollTo(0,Math.round(9000*i));await wait(20)}
-  await wait(500);stat('연속 스크롤');
-  for(let i=44;i>0;i-=2){frm.contentWindow.scrollTo(0,Math.round(9000*i));await wait(20)}
-  await wait(500);stat('역방향 스크롤');
+  checkPosition('right');
+  let maxGap=0;
+  const settled=async msg=>{
+    // Timers can run even if the browser hasn't presented the last scroll.
+    // Check the actual bounding box as soon as the picker and counter agree.
+    const start=performance.now();
+    await until(()=>{
+      const n=el('number').textContent;
+      const page=el('viewer').querySelector('[data-page="'+n+'"]');
+      const box=page?.getBoundingClientRect();
+      return box && box.top<=0 && box.bottom>=0 && el('page-select').selectedIndex===Number(n)-1;
+    },3000);
+    log(msg+' 후 위치·목록 일치 '+Math.round(performance.now()-start)+'ms');
+    stat(msg);
+  };
+  const fling=async y=>{
+    reader().scrollTop=y;
+    await wait(20);
+    maxGap=Math.max(maxGap,dockError());
+  };
+  for(let i=0;i<45;i++)await fling(9000*i);
+  await settled('연속 스크롤');
+  check(Number(el('number').textContent)>300,'고속 스크롤 뒤 현재 쪽 갱신');
+  for(let i=44;i>0;i-=2)await fling(9000*i);
+  await settled('역방향 스크롤');
+  check(Number(el('number').textContent)<100,'역방향 이동 뒤 현재 쪽 갱신');
+  check(el('page-select').selectedIndex+1===Number(el('number').textContent),'스크롤 후 쪽 번호와 선택 목록 일치');
+  for(const h of [802,752,692,710,752,802,852]){
+    frm.height=h;
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    await fling(30000+h*8);
+  }
+  check(maxGap<1 && frm.contentWindow.scrollY===0,'고속 스크롤·높이 변경 중 메뉴 하단 최대 오차 '+maxGap+'px');
+  await wait(400);
+  await until(()=>el('viewer').querySelector('[data-page="'+el('number').textContent+'"] img:not(.low)'));
+  check(el('viewer').querySelectorAll('.sheet').length>3,'스크롤 후 주변 쪽 불러오기 재개');
   await jump(124);
   click('settings');el('prefs').querySelector('[data-value=tap]').click();el('prefs').querySelector('[data-dismiss]').click();
   await wait(300);click('viewer');await wait(400);check(frm.contentWindow.getComputedStyle(el('dock')).visibility==='hidden' && el('dock').inert,'탭으로 숨기기');

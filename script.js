@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const viewer=$('viewer'), dock=$('dock'), gallery=$('pages'), grid=$('tiles'), scroller=$('tiles-scroll');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const picker=$('page-select');
+const picker=$('page-select'), reader=$('reader');
 
 function load(key,fallback){
   try{return JSON.parse(localStorage.getItem('viewer2:'+key))??fallback}catch{return fallback}
@@ -10,7 +10,7 @@ function load(key,fallback){
 function save(key,value){
   try{localStorage.setItem('viewer2:'+key,JSON.stringify(value));return true}catch{return false}
 }
-const opts={finish:'glass',gap:'0',bar:'fixed',paged:false,labels:true,remember:true,cache:false,...load('prefs',{})};
+const opts={finish:'glass',gap:'0',bar:'fixed',position:'right',paged:false,labels:true,remember:true,cache:false,...load('prefs',{})};
 let book=null, opening=false, toastTimer, autoTimer, redraw=0, saving=0, remeasure=0;
 function tell(msg,ms=2350){
   clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false;
@@ -111,7 +111,24 @@ function rememberPosition(b){
   const success=save('progress',[{key:b.key,...position},...record.filter(x=>x.key!==b.key)].slice(0,150));
   if(!success && !b.storageError){tell('브라우저에서 읽던 위치를 저장하지 못했어요.');b.storageError=true}
 }
+// Keep keyboard and VoiceOver order in sync with the visible controls.
+// The close button stays at an outer edge, away from the page arrows.
+function positionControls(){
+  if(dock.dataset.position===opts.position)return;
+  const pages=$('page-controls'), tools=$('mode').parentNode, left=$('show-gallery').parentNode;
+  if(opts.position==='center'){
+    left.prepend($('settings'));
+    tools.append($('quit'));
+    tools.before(pages);
+  }else{
+    left.prepend($('quit'));
+    tools.prepend($('settings'));
+    tools.after(pages);
+  }
+  dock.dataset.position=opts.position;
+}
 function reflect(){
+  positionControls();
   document.body.dataset.finish=opts.finish;
   viewer.classList.toggle('labels',opts.labels);
   $('labels').checked=opts.labels;
@@ -170,30 +187,36 @@ function sized(p,d){
 }
 function changed(b){
   if(b!==book||remeasure)return;
-  remeasure=requestAnimationFrame(()=>{remeasure=0;if(book===b)relayout(b)});
+  if(b.fast){b.pendingSize=true;return}
+  remeasure=requestAnimationFrame(()=>{
+    remeasure=0;
+    // Adjusting scrollTop during a fling can interrupt native momentum.
+    if(b.fast)b.pendingSize=true;
+    else if(book===b)relayout(b);
+  });
 }
 // The stored point is always a page and a fraction, regardless of display mode.
 // A short single page cannot scroll down to the old offset. Keep that offset
 // until the reader deliberately moves or chooses another page.
 function currentPoint(b){
-  const y=Math.max(0,scrollY);
+  const y=Math.max(0,reader.scrollTop);
   if(b.single===null)return b.layout.point(y);
   if(Math.abs(b.snapY-y)<1)return {i:b.single,f:b.snapFraction};
   return {i:b.single,f:Math.min(.99999,y/b.layout.height(b.single))};
 }
 function setScroll(b,y){
   b.lastY=Math.max(0,Math.round(y));
-  if(Math.abs(scrollY-y)>.5)scrollTo(0,y);
+  if(Math.abs(reader.scrollTop-y)>.5)reader.scrollTop=y;
 }
 function geometry(b,f=0){
-  const l=b.layout;
+  const l=b.layout, height=reader.clientHeight;
   viewer.classList.toggle('single',b.single!==null);
   if(b.single===null){
     viewer.style.height=l.end+'px';
-    $('tail').style.height=Math.max(0,innerHeight-l.height(b.pages.length-1))+'px';
+    $('tail').style.height=Math.max(0,height-l.height(b.pages.length-1))+'px';
   }else{
     const bar=dock.offsetHeight;
-    const box=l.singleFrame(b.single,Math.max(1,innerHeight-bar),f);
+    const box=l.singleFrame(b.single,Math.max(1,height-bar),f);
     b.singleTop=box.offset;
     viewer.style.height=box.extent+'px';
     $('tail').style.height=bar+'px';
@@ -208,6 +231,7 @@ function place(b,i,element){
 }
 function relayout(b){
   if(b!==book)return;
+  b.pendingSize=false;
   const l=b.layout,anchor=currentPoint(b);
   l.reflow(viewer.clientWidth||l.width,Number(opts.gap));
   geometry(b,anchor.f);
@@ -217,6 +241,7 @@ function relayout(b){
 function goTo(i,f=0){
   const b=book;
   if(!b||!Number.isInteger(i))return;
+  if(b.fast)finishFling(b,true);
   i=Math.min(b.pages.length-1,Math.max(0,i));
   b.dir=i>=b.current?1:-1;
   const wasSingle=b.single!==null;
@@ -254,7 +279,7 @@ function release(s){
 }
 function paint(){
   const b=book;if(!b)return;
-  const y=Math.max(0,scrollY),h=innerHeight;
+  const y=Math.max(0,reader.scrollTop),h=reader.clientHeight;
   if(b.single===null && y!==b.lastY)b.dir=y>b.lastY?1:-1;
   b.lastY=y;
   const l=b.layout, current=b.single??l.index(y);
@@ -263,15 +288,20 @@ function paint(){
     b.current=current;
     $('number').textContent=current+1;
     $('number').classList.toggle('long',current>=999);
-    picker.selectedIndex=current;
+    // Keep the counter live without reselecting in a long option list on every frame.
+    b.pickerDirty=true;
     $('jump').title=(current+1)+' / '+b.pages.length;
     $('previous').disabled=current===0;$('next-page').disabled=current===b.pages.length-1;
   }
+  if(!b.fast)syncPicker();
   const keep=new Set(order);
+  // Keep already decoded neighbours, but skip speculative reads while moving fast.
+  const last=b.fast ? l.index(y+h-1) : null;
+  b.order=b.fast ? order.filter(i=>i>=current&&i<=last) : order;
   for(const [i,s] of b.slots){
     if(!keep.has(i)){release(s);b.slots.delete(i)}
   }
-  for(const i of order){
+  for(const i of b.order){
     if(b.slots.has(i))continue;
     const el=create('section','sheet'),label=create('span','state');
     el.dataset.page=i+1;
@@ -280,7 +310,7 @@ function paint(){
     place(b,i,el);viewer.append(el);
     preview(b,s);
   }
-  b.order=order;drain(b);
+  drain(b);
   clearTimeout(saving);saving=setTimeout(()=>rememberPosition(b),400);
 }
 async function preview(b,s){
@@ -295,6 +325,11 @@ function drain(b){
     const s=b.slots.get(i);
     if(!s || s.state!=='waiting')continue;
     if(b.active>=2 || (b.active && (b.layout.pixels(i)>10000000 || b.heavy)))return;
+    if(b.fast){
+      const now=performance.now();
+      if(b.active || now<b.nextRead)return;
+      b.nextRead=now+50;
+    }
     s.state='running';b.active++;
     const heavy=b.layout.pixels(i)>10000000;
     if(heavy)b.heavy=true;
@@ -379,7 +414,7 @@ async function loadPage(b,s){
         p.loaded=true;s.state='ready';s.canvas=canvas;
         canvas.setAttribute('aria-label',(i+1)+'쪽');s.el.replaceChildren(canvas);
         if(s.preview){URL.revokeObjectURL(s.preview);s.preview=null}
-        if(!b.thumbs.has(i))shrink(canvas,canvas.width,canvas.height).then(t=>keepThumb(b,i,t)).catch(()=>{});
+        if(!b.fast && !b.thumbs.has(i))shrink(canvas,canvas.width,canvas.height).then(t=>keepThumb(b,i,t)).catch(()=>{});
         return;
       }
       const {img,url}=await imageLoad(blob,s);
@@ -393,7 +428,7 @@ async function loadPage(b,s){
       if(s.preview){URL.revokeObjectURL(s.preview);s.preview=null}
       if(!b.thumbs.has(i) && w*h<16000000){
         setTimeout(()=>{
-          if(!s.dead && !document.hidden && book===b)
+          if(!s.dead && !b.fast && !document.hidden && book===b)
             shrink(img,w,h).then(t=>keepThumb(b,i,t)).catch(()=>{});
         },140);
       }
@@ -440,10 +475,10 @@ async function scan(b){
 function leave(){
   const b=book;if(!b)return;
   rememberPosition(b);writeSizes(b);book=null;
-  clearTimeout(saving);clearTimeout(autoTimer);cancelAnimationFrame(remeasure);remeasure=0;
+  clearTimeout(b.flingTimer);clearTimeout(saving);clearTimeout(autoTimer);cancelAnimationFrame(remeasure);remeasure=0;
   for(const s of b.slots.values())release(s);
   b.slots.clear();b.thumbs.clear();$('file-input').value='';$('folder-input').value='';
-  viewer.replaceChildren();$('page-select').replaceChildren();$('reader').hidden=dock.hidden=true;
+  viewer.replaceChildren();$('page-select').replaceChildren();reader.hidden=dock.hidden=true;
   $('home').hidden=false;$('toast').hidden=true;document.documentElement.classList.remove('reading');
   scrollTo(0,0);
 }
@@ -456,7 +491,7 @@ async function openBook(files,sample=false){
     if(!pages.length)throw Error(warnings.join('\n')||'열 수 있는 이미지가 없어요. 이미지나 ZIP 파일을 선택해 주세요.');
     const key=await ReaderFiles.key(pages);
     const pos=opts.remember && !sample && load('progress',[]).find(x=>x.key===key);
-    const b={key,pages,sample,slots:new Map(),thumbs:new Map(),order:[],current:-1,single:null,dir:1,active:0,lastMove:0,lastY:0};
+    const b={key,pages,sample,slots:new Map(),thumbs:new Map(),order:[],current:-1,single:null,dir:1,active:0,lastMove:0,lastY:0,fast:false,nextRead:0};
     if(opts.cache&&!sample){
       rememberBook(b);
       const dims=await Promise.race([access('get',key+':sizes').catch(cacheFail),pause(100)]);
@@ -464,13 +499,15 @@ async function openBook(files,sample=false){
     }
     if(book)leave();
     book=b;
-    $('home').hidden=true;$('reader').hidden=dock.hidden=false;document.documentElement.classList.add('reading');
+    $('home').hidden=true;reader.hidden=dock.hidden=false;document.documentElement.classList.add('reading');
+    reader.scrollTop=0;
     const choices=document.createDocumentFragment();
     for(let i=0;i<pages.length;i++)choices.append(new Option(String(i+1),String(i)));
     picker.replaceChildren(choices);
     b.layout=new BookLayout(pages,viewer.clientWidth,Number(opts.gap));
     geometry(b);
     goTo(pos?.i||0,pos?.f||0);
+    reader.focus({preventScroll:true});
     if(warnings.length)alertText(warnings.join('\n'));
     else if(pos && (pos.i>0||pos.f>.05))tell((pos.i+1)+'쪽부터 이어서 읽어요.');
     else if(opts.bar!=='fixed')tell('본문을 탭하면 메뉴가 보여요.');
@@ -583,7 +620,13 @@ $('show-gallery').onclick=()=>{
   dialog(gallery);renderGrid(true);
 };
 // Put the native picker directly over the number, including on iOS Safari.
-picker.addEventListener('pointerdown',()=>clearTimeout(autoTimer));
+function syncPicker(){
+  if(!book?.pickerDirty)return;
+  picker.selectedIndex=book.current;
+  book.pickerDirty=false;
+}
+picker.addEventListener('pointerdown',()=>{clearTimeout(autoTimer);syncPicker()});
+picker.addEventListener('focus',syncPicker);
 picker.addEventListener('change',()=>{
   const i=picker.selectedIndex;
   picker.blur();
@@ -593,7 +636,7 @@ picker.addEventListener('blur',()=>{
   if(book && !dock.classList.contains('off'))showDock(true);
 });
 function showPicker(){
-  showDock(true);clearTimeout(autoTimer);
+  showDock(true);clearTimeout(autoTimer);syncPicker();
   picker.focus({preventScroll:true});
   try{picker.showPicker?.()}catch{}
 }
@@ -601,7 +644,7 @@ $('previous').onclick=()=>step(-1);
 $('next-page').onclick=()=>step(1);
 $('mode').onclick=toggleMode;
 $('quit').onclick=leave;
-$('reader').addEventListener('click',e=>{
+reader.addEventListener('click',e=>{
   if(!book||e.target.closest('button'))return;
   if(opts.paged && (window.visualViewport?.scale??1)<=1){
     const rect=viewer.getBoundingClientRect();
@@ -625,14 +668,32 @@ window.addEventListener('keydown',e=>{
   if(e.key==='j')showPicker();
   if(e.key==='Escape')showDock(true);
 });
-window.addEventListener('scroll',()=>{
-  if(!book)return;
-  book.lastMove=performance.now();
-  if(opts.bar==='auto'&&document.activeElement!==picker&&Math.abs(book.lastY-scrollY)>8&&!document.querySelector('dialog[open]'))showDock(false);
+function finishFling(b,jumping=false){
+  clearTimeout(b.flingTimer);
+  if(b!==book||!b.fast)return;
+  b.fast=false;
+  if(b.pendingSize)relayout(b);
+  // A jump paints its destination synchronously. Otherwise use the latest
+  // scroll offset now, even if a scheduled frame has been delayed.
+  if(!jumping){
+    cancelAnimationFrame(redraw);redraw=0;
+    paint();
+  }
+}
+reader.addEventListener('scroll',()=>{
+  const b=book;if(!b)return;
+  b.lastMove=performance.now();
+  const travel=Math.abs(b.lastY-reader.scrollTop);
+  if(b.single===null && travel>Math.max(48,reader.clientHeight*.08)){
+    b.fast=true;
+    clearTimeout(b.flingTimer);
+    b.flingTimer=setTimeout(()=>finishFling(b),110);
+  }
+  if(opts.bar==='auto'&&document.activeElement!==picker&&travel>8&&!document.querySelector('dialog[open]'))showDock(false);
   schedule();
 },{passive:true});
 let resizeFrame=0;
-window.addEventListener('resize',()=>{
+function resizeReader(){
   if(!book||resizeFrame)return;
   resizeFrame=requestAnimationFrame(()=>{
     resizeFrame=0;
@@ -640,7 +701,12 @@ window.addEventListener('resize',()=>{
     if(book.layout.width!==viewer.clientWidth || book.single!==null)relayout(book);else{geometry(book);schedule()}
     if(gallery.open)renderGrid(true);
   });
-});
+}
+window.addEventListener('resize',resizeReader);
+if(typeof ResizeObserver==='function'){
+  const observer=new ResizeObserver(resizeReader);
+  observer.observe(reader);observer.observe(dock);
+}
 function wake(){
   if(!book||document.hidden)return;
   const b=book;
